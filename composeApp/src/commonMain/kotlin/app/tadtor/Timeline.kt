@@ -1,0 +1,362 @@
+package app.tadtor
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * A block on a timeline lane, in timeline seconds. [leftRoom]/[rightRoom] say how far each edge may be
+ * pulled outwards (the rest of the source). [peaks] draw a waveform: [peaksPerSec] values per source
+ * second, [peaksFrom] the source second at the block's start. [marks] are keyframe times from the start.
+ */
+class TItem(
+    val id: String,
+    val start: Double,
+    val length: Double,
+    val color: Color,
+    val label: String,
+    val leftRoom: Double,
+    val rightRoom: Double,
+    val peaks: FloatArray? = null,
+    val peaksPerSec: Int = 0,
+    val peaksFrom: Double = 0.0,
+    val speed: Float = 1f,
+    val thumb: ImageBitmap? = null,
+    val muted: Boolean = false,
+    val marks: List<Double> = emptyList(),
+)
+
+/** Turns a point on the timeline (its own coordinates) into a second and a row index, for dropping things on it; null off the rows. */
+class TimelineProbe {
+    var at: (Offset) -> Pair<Double, Int>? = { null }
+}
+
+/**
+ * One row. Items move only between lanes of the same [kind]. A [magnetic] lane packs its items
+ * end to end: dragging one reorders it instead of placing it freely. [onAdd] puts a + tile after the last item; it gets where it was clicked.
+ */
+class TLane(val kind: Int, val label: String, val height: Dp, val items: List<TItem>, val magnetic: Boolean = false, val onAdd: ((Offset) -> Unit)? = null)
+
+private const val ACT_NONE = 0
+private const val ACT_SEEK = 1
+private const val ACT_MOVE = 2
+private const val ACT_TRIM_L = 3
+private const val ACT_TRIM_R = 4
+private const val ACT_REORDER = 5
+
+fun fmtTime(t: Double): String {
+    val tenths = (max(t, 0.0) * 10).roundToInt()
+    val s = tenths / 10
+    return "${s / 60}:${(s % 60).toString().padStart(2, '0')}.${tenths % 10}"
+}
+
+private val steps = doubleArrayOf(.1, .2, .5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0)
+
+/**
+ * Lanes of blocks over a time ruler, with a playhead. Drag a block to move it, its edges to trim it,
+ * the ruler to scrub. Ctrl+click adds to the selection. Mouse wheel scrolls, Shift+wheel scrolls sideways, Ctrl+wheel zooms.
+ * Drags report live (`commit` false) then once at the end (`commit` true); trim deltas are measured
+ * from where the drag started.
+ */
+@Composable
+fun Timeline(
+    lanes: List<TLane>,
+    playhead: Double,
+    selected: Set<String>,
+    probe: TimelineProbe? = null,
+    modifier: Modifier,
+    onSeek: (Double) -> Unit,
+    onSelect: (id: String?, additive: Boolean) -> Unit,
+    onMove: (id: String, start: Double, lane: Int, commit: Boolean) -> Unit,
+    onReorder: (id: String, index: Int) -> Unit,
+    onTrim: (id: String, dLeft: Double, dRight: Double, commit: Boolean) -> Unit,
+) {
+    var pps by remember { mutableStateOf(60f) }
+    var scrollX by remember { mutableStateOf(0f) }
+    var scrollY by remember { mutableStateOf(0f) }
+    var ghost by remember { mutableStateOf<Pair<String, Float>?>(null) }
+    val lanesNow by rememberUpdatedState(lanes)
+    val playNow by rememberUpdatedState(playhead)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier.background(Palette.panel).clipToBounds()) {
+        val labelW = with(androidx.compose.ui.platform.LocalDensity.current) { 76.dp.toPx() }
+        val rulerH = with(androidx.compose.ui.platform.LocalDensity.current) { 26.dp.toPx() }
+        val edge = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toPx() }
+        val addTile = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.toPx() }
+        val addGap = with(androidx.compose.ui.platform.LocalDensity.current) { 22.dp.toPx() }
+        val grip = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
+        val laneHs = lanes.map { with(androidx.compose.ui.platform.LocalDensity.current) { it.height.toPx() } }
+        val laneHsNow by rememberUpdatedState(laneHs)
+        fun xOf(t: Double) = labelW + (t * pps).toFloat() - scrollX
+        fun tOf(x: Float) = max(0.0, ((x - labelW + scrollX) / pps).toDouble())
+        fun laneTop(i: Int) = rulerH - scrollY + laneHsNow.take(i).sum()
+        fun laneAt(y: Float): Int {
+            var top = rulerH - scrollY
+            laneHsNow.forEachIndexed { i, h -> if (y >= top && y < top + h) return i; top += h }
+            return -1
+        }
+        probe?.at = { p -> laneAt(p.y).takeIf { p.x >= labelW && p.y >= rulerH && it >= 0 }?.let { tOf(p.x) to it } }
+        Canvas(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull() ?: continue
+                        if (ev.type == PointerEventType.Scroll) {
+                            val d = ch.scrollDelta
+                            if (ev.keyboardModifiers.isCtrlPressed) {
+                                val t = tOf(ch.position.x)
+                                pps = (pps * if (d.y < 0) 1.2f else 1 / 1.2f).coerceIn(4f, 600f)
+                                scrollX = max(0f, (t * pps).toFloat() - (ch.position.x - labelW))
+                            } else if (ev.keyboardModifiers.isShiftPressed || abs(d.x) > abs(d.y)) {
+                                scrollX = max(0f, scrollX + (if (abs(d.x) > abs(d.y)) d.x else d.y) * 40f)
+                            } else {
+                                val total = laneHsNow.sum()
+                                scrollY = (scrollY + d.y * 40f).coerceIn(0f, max(0f, total - (size.height - rulerH)))
+                            }
+                            ch.consume()
+                            continue
+                        }
+                        if (ev.type != PointerEventType.Press || !ch.pressed) continue
+                        val p0 = ch.position
+                        var action = ACT_NONE
+                        var target: TItem? = null
+                        var lane0 = -1
+                        val additive = ev.keyboardModifiers.isCtrlPressed
+                        val addLane = lanesNow.getOrNull(laneAt(p0.y))
+                        if (addLane?.onAdd != null && p0.y >= rulerH) {
+                            val end = xOf(addLane.items.maxOfOrNull { it.start + it.length } ?: 0.0)
+                            if (p0.x > end + addGap && p0.x < end + addGap + addTile) { addLane.onAdd.invoke(p0); ch.consume(); continue }
+                        }
+                        if (p0.x < labelW) continue
+                        if (p0.y < rulerH) {
+                            action = ACT_SEEK
+                        } else {
+                            lane0 = laneAt(p0.y)
+                            val lane = lanesNow.getOrNull(lane0)
+                            target = lane?.items?.lastOrNull { p0.x >= xOf(it.start) && p0.x <= xOf(it.start + it.length) }
+                                // just past an end still grabs that edge
+                                ?: lane?.items?.lastOrNull { p0.x > xOf(it.start + it.length) && p0.x <= xOf(it.start + it.length) + edge }
+                                ?: lane?.items?.firstOrNull { p0.x < xOf(it.start) && p0.x >= xOf(it.start) - edge }
+                            if (target == null) {
+                                if (!additive) onSelect(null, false)
+                                action = ACT_SEEK
+                            } else {
+                                onSelect(target.id, additive)
+                                val l = xOf(target.start)
+                                val r = xOf(target.start + target.length)
+                                val wide = r - l > edge * 3
+                                action = if (p0.x < l || (wide && p0.x - l < edge)) ACT_TRIM_L
+                                else if (p0.x > r || (wide && r - p0.x < edge)) ACT_TRIM_R
+                                else if (lane!!.magnetic) ACT_REORDER
+                                else ACT_MOVE
+                            }
+                        }
+                        if (action == ACT_SEEK) onSeek(tOf(p0.x))
+                        ch.consume()
+                        val t = target
+                        // snap targets: the playhead and every other block's edges
+                        val snaps = mutableListOf(playNow, 0.0)
+                        lanesNow.forEach { ln -> ln.items.forEach { if (it.id != t?.id) { snaps += it.start; snaps += it.start + it.length } } }
+                        fun snap(v: Double): Double {
+                            val near = snaps.minByOrNull { abs(it - v) } ?: return v
+                            return if (abs(near - v) * pps < 8f) near else v
+                        }
+                        var moved = false
+                        var lastStart = t?.start ?: 0.0
+                        var lastLane = lane0
+                        var dl = 0.0
+                        var dr = 0.0
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            val c = e.changes.firstOrNull { it.id == ch.id } ?: break
+                            if (!c.pressed) break
+                            c.consume()
+                            val dx = c.position.x - p0.x
+                            if (!moved && abs(dx) < 3f && abs(c.position.y - p0.y) < 3f) continue
+                            moved = true
+                            val dt = (dx / pps).toDouble()
+                            if (action == ACT_SEEK) {
+                                onSeek(tOf(c.position.x))
+                            } else if (t != null && action == ACT_MOVE) {
+                                var s = max(0.0, t.start + dt)
+                                val sStart = snap(s)
+                                val sEnd = snap(s + t.length) - t.length
+                                s = if (abs(sStart - s) <= abs(sEnd - s)) sStart else sEnd
+                                val over = laneAt(c.position.y)
+                                if (over >= 0 && lanesNow[over].kind == lanesNow[lane0].kind && !lanesNow[over].magnetic) lastLane = over
+                                lastStart = max(0.0, s)
+                                onMove(t.id, lastStart, lastLane, false)
+                            } else if (t != null && action == ACT_TRIM_L) {
+                                dl = snap(t.start + dt) - t.start
+                                dl = dl.coerceIn(-min(t.leftRoom, t.start), t.length - 0.1)
+                                onTrim(t.id, dl, 0.0, false)
+                            } else if (t != null && action == ACT_TRIM_R) {
+                                dr = snap(t.start + t.length + dt) - (t.start + t.length)
+                                dr = dr.coerceIn(-(t.length - 0.1), t.rightRoom)
+                                onTrim(t.id, 0.0, dr, false)
+                            } else if (t != null && action == ACT_REORDER) {
+                                ghost = t.id to c.position.x
+                            }
+                        }
+                        if (moved && t != null) {
+                            if (action == ACT_MOVE) onMove(t.id, lastStart, lastLane, true)
+                            else if (action == ACT_TRIM_L || action == ACT_TRIM_R) onTrim(t.id, dl, dr, true)
+                            else if (action == ACT_REORDER) {
+                                val g = ghost
+                                ghost = null
+                                if (g != null) {
+                                    val others = lanesNow[lane0].items.filter { it.id != t.id }
+                                    val at = tOf(g.second)
+                                    onReorder(t.id, others.count { it.start + it.length / 2 < at })
+                                }
+                            }
+                        }
+                        ghost = null
+                    }
+                }
+            },
+        ) {
+            val textStyle = TextStyle(color = Palette.textDim, fontSize = 11.sp)
+            // ruler
+            drawRect(Palette.ground, Offset(0f, 0f), Size(size.width, rulerH))
+            val step = steps.firstOrNull { it * pps >= 70 } ?: 600.0
+            val minor = step / 5
+            var tick = floor(tOf(labelW) / minor) * minor
+            while (xOf(tick) < size.width) {
+                val x = xOf(tick)
+                val major = abs(tick / step - (tick / step).roundToInt()) < 1e-6
+                if (x >= labelW) {
+                    drawLine(if (major) Palette.textFaint else Palette.line, Offset(x, rulerH - if (major) 10f else 5f), Offset(x, rulerH), 1f)
+                    // a fixed box: without one the text gets only the room left to the right edge, which can be none and throws
+                    if (major) drawText(measurer, fmtTime(tick).removeSuffix(".0"), Offset(x + 4f, 3f), textStyle, maxLines = 1, size = Size(64f, rulerH - 3f))
+                }
+                tick += minor
+            }
+            // lanes
+            lanes.forEachIndexed { i, lane ->
+                val top = laneTop(i)
+                val h = laneHs[i]
+                if (top > size.height || top + h < rulerH) return@forEachIndexed
+                clipRect(0f, rulerH, size.width, size.height) {
+                    drawRect(if (i % 2 == 0) Palette.panel else Palette.raised.copy(alpha = .35f), Offset(0f, top), Size(size.width, h))
+                    drawLine(Palette.line, Offset(0f, top + h), Offset(size.width, top + h), 1f)
+                }
+                clipRect(labelW, max(rulerH, top), size.width, min(size.height, top + h)) {
+                    for (it in lane.items) {
+                        val x = xOf(it.start)
+                        val w = max(2f, (it.length * pps).toFloat())
+                        if (x > size.width || x + w < labelW) continue
+                        val y = top + 3f
+                        val ih = h - 6f
+                        val sel = it.id in selected
+                        val ghostX = ghost?.takeIf { g -> g.first == it.id }?.second
+                        val bx = if (ghostX != null) ghostX - w / 2 else x
+                        drawRoundRect(it.color.copy(alpha = if (it.muted) .25f else .55f), Offset(bx, y), Size(w, ih), CornerRadius(6f))
+                        clipRect(bx, y, bx + w, y + ih) {
+                            val th = it.thumb
+                            if (th != null) {
+                                val tw = ih * th.width / th.height
+                                var tx = bx
+                                while (tx < bx + w) {
+                                    drawImage(th, IntOffset.Zero, IntSize(th.width, th.height), IntOffset(tx.roundToInt(), y.roundToInt()), IntSize(tw.roundToInt(), ih.roundToInt()), alpha = .8f)
+                                    tx += tw
+                                }
+                            }
+                            val pk = it.peaks
+                            if (pk != null && it.peaksPerSec > 0) {
+                                val mid = y + ih * if (th != null) .78f else .55f
+                                val amp = ih * if (th != null) .2f else .4f
+                                var px = max(bx, labelW)
+                                while (px < min(bx + w, size.width)) {
+                                    val src = it.peaksFrom + (px - bx) / pps * it.speed
+                                    val v = pk.getOrElse((src * it.peaksPerSec).toInt()) { 0f }
+                                    drawLine(Color.White.copy(alpha = .75f), Offset(px, mid - v * amp), Offset(px, mid + v * amp), 1f)
+                                    px += 2f
+                                }
+                            }
+                            drawText(
+                                measurer, it.label, Offset(bx + 6f + (if (sel) grip else 0f), y + 3f),
+                                TextStyle(color = Color.White, fontSize = 11.sp), overflow = TextOverflow.Ellipsis, maxLines = 1,
+                                size = Size(max(1f, w - 12f), 16.sp.toPx()),
+                            )
+                            for (m in it.marks) {
+                                val mx = bx + (m * pps).toFloat()
+                                val my = y + ih - 7f
+                                val d = Path().apply { moveTo(mx, my - 5f); lineTo(mx + 5f, my); lineTo(mx, my + 5f); lineTo(mx - 5f, my); close() }
+                                drawPath(d, Color.White)
+                            }
+                        }
+                        if (sel) {
+                            drawRoundRect(Color.White, Offset(bx, y), Size(w, ih), CornerRadius(6f), style = Stroke(2f))
+                            // grips to pull the edges
+                            for (gx in listOf(bx, bx + w - grip)) {
+                                drawRoundRect(Color.White, Offset(gx, y), Size(grip, ih), CornerRadius(4f))
+                                drawLine(Palette.ground, Offset(gx + grip / 2, y + ih * .35f), Offset(gx + grip / 2, y + ih * .65f), 2f)
+                            }
+                        }
+                    }
+                    if (lane.onAdd != null) {
+                        val ex = xOf(lane.items.maxOfOrNull { it.start + it.length } ?: 0.0) + addGap
+                        val y = top + 3f
+                        val ih = h - 6f
+                        drawRoundRect(Palette.raised, Offset(ex, y), Size(addTile, ih), CornerRadius(6f))
+                        drawPlus(Offset(ex + addTile / 2, y + ih / 2), 8f, Palette.text)
+                    }
+                }
+                clipRect(0f, max(rulerH, top), labelW, min(size.height, top + h)) {
+                    drawRect(Palette.panel, Offset(0f, top), Size(labelW, h))
+                    drawText(measurer, lane.label, Offset(10f, top + h / 2 - 8f), textStyle, maxLines = 1, size = Size(labelW - 14f, 16.sp.toPx()))
+                }
+            }
+            drawLine(Palette.line, Offset(labelW, 0f), Offset(labelW, size.height), 1f)
+            // playhead
+            val px = xOf(playhead)
+            if (px >= labelW) {
+                drawLine(Palette.accent, Offset(px, 0f), Offset(px, size.height), 2f)
+                val head = Path().apply { moveTo(px - 6f, 0f); lineTo(px + 6f, 0f); lineTo(px + 6f, 10f); lineTo(px, 16f); lineTo(px - 6f, 10f); close() }
+                drawPath(head, Palette.accent)
+            }
+        }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPlus(c: Offset, r: Float, color: Color) {
+    drawLine(color, Offset(c.x - r, c.y), Offset(c.x + r, c.y), 2f)
+    drawLine(color, Offset(c.x, c.y - r), Offset(c.x, c.y + r), 2f)
+}

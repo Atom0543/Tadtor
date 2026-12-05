@@ -1,0 +1,322 @@
+package app.tadtor.video
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import app.tadtor.audio.AudioClip
+import app.tadtor.OverlayArt
+import app.tadtor.TextSpec
+import app.tadtor.image.ImageDoc
+import kotlinx.serialization.Serializable
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+const val ASPECT_16_9 = 0
+const val ASPECT_9_16 = 1
+const val ASPECT_1_1 = 2
+
+/** Frame size for an aspect at a resolution given by its short side (720, 1080). */
+fun frameSize(aspect: Int, short: Int): Pair<Int, Int> {
+    val long = short * 16 / 9
+    return if (aspect == ASPECT_9_16) short to long else if (aspect == ASPECT_1_1) short to short else long to short
+}
+
+const val CLIP_VIDEO = 0
+const val CLIP_IMAGE = 1
+const val CLIP_COLOR = 2
+
+/** A piece of the main track. Its timeline length is source [inS]..[outS] at [speed]; pictures and plain [color] slides use 0..duration. */
+@Serializable
+data class VClip(
+    val id: String,
+    val src: String,
+    val name: String,
+    val kind: Int,
+    val inS: Double,
+    val outS: Double,
+    val srcLen: Double,
+    val hasAudio: Boolean = false,
+    val speed: Float = 1f,
+    val volume: Float = 1f,
+    val muted: Boolean = false,
+    val cutout: String = "",
+    val cutFrom: Double = 0.0,
+    val cutFps: Int = 0,
+    val color: Long = 0xFFFFFFFF,
+) {
+    val length get() = (outS - inS) / speed
+}
+
+const val EASE_LINEAR = 0
+const val EASE_IN = 1
+const val EASE_OUT = 2
+const val EASE_IN_OUT = 3
+const val EASE_CUSTOM = 4
+
+/**
+ * An overlay's state at time [t] (seconds from the overlay's start), in frame pixels of the
+ * 1080-based canvas. [ease] shapes the change from this key to the next; a custom ease is the
+ * cubic bezier (0,0) ([c1x],[c1y]) ([c2x],[c2y]) (1,1). Flips switch at the key, they do not blend.
+ */
+@Serializable
+data class Key(
+    val t: Double,
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float,
+    val rotation: Float = 0f,
+    val opacity: Float = 1f,
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+    val ease: Int = EASE_LINEAR,
+    val c1x: Float = .42f,
+    val c1y: Float = 0f,
+    val c2x: Float = .58f,
+    val c2y: Float = 1f,
+)
+
+const val OV_PICTURE = 0
+const val OV_TEXT = 1
+const val OV_STICKER = 2
+const val OV_VIDEO = 3
+
+/** Selection id of the frame's background (its colour is picked on the right). */
+const val BG_ID = "bg"
+
+const val ANIM_NONE = 0
+const val ANIM_FADE = 1
+const val ANIM_SLIDE = 2
+const val ANIM_POP = 3
+const val ANIM_WIPE = 4
+const val ANIM_TYPE = 5
+
+/**
+ * Something over the video from timeline second [at] for [length] seconds, on row [lane] (higher rows on top):
+ * a picture ([src]), a text ([text]), a built-in sticker ([sticker] in [tint]) or a video ([src], played from source second [inS] of [srcLen], with its own sound when [hasAudio]).
+ * With one key it stands still; with more it moves between them. [group] keeps the image project it was made
+ * from (its layers' pictures copied into this project) so it can be split back into separate pictures.
+ * Overlays sharing a non-empty [gid] are grouped: picked and moved together.
+ * [animIn]/[animOut] are entrance and exit effects lasting [animDur] seconds.
+ */
+@Serializable
+data class Overlay(
+    val id: String,
+    val src: String,
+    val name: String,
+    val at: Double,
+    val length: Double,
+    val keys: List<Key>,
+    val lane: Int = 0,
+    val lockRatio: Boolean = true,
+    val group: ImageDoc? = null,
+    val kind: Int = OV_PICTURE,
+    val text: TextSpec? = null,
+    val sticker: String = "",
+    val tint: Long = 0xFFFFFFFF,
+    val gid: String = "",
+    val animIn: Int = ANIM_NONE,
+    val animOut: Int = ANIM_NONE,
+    val animDur: Float = .5f,
+    val inS: Double = 0.0,
+    val srcLen: Double = 0.0,
+    val hasAudio: Boolean = false,
+) {
+    val end get() = at + length
+}
+
+
+const val LIB_VIDEO = 0
+const val LIB_PICTURE = 1
+const val LIB_SOUND = 2
+
+/**
+ * A file brought into the project, kept on the media shelf even after its clips are deleted.
+ * [length] is 0 for pictures; [extracted] marks the sound pulled out of a video (its [src] is that video).
+ */
+@Serializable
+data class MediaItem(val src: String, val name: String, val kind: Int, val length: Double = 0.0, val hasAudio: Boolean = false, val extracted: Boolean = false)
+
+@Serializable
+data class VideoDoc(
+    val aspect: Int = ASPECT_16_9,
+    val fps: Int = 30,
+    val clips: List<VClip> = emptyList(),
+    val overlays: List<Overlay> = emptyList(),
+    val audio: List<AudioClip> = emptyList(),
+    val background: Long = 0xFF000000,
+    val library: List<MediaItem> = emptyList(),
+) {
+    /** The shelf: [library] plus what older projects only have on the timeline. */
+    val shelf: List<MediaItem> get() {
+        val videos = clips.filter { it.kind == CLIP_VIDEO }.map { it.src }.toSet()
+        val found = clips.filter { it.kind == CLIP_VIDEO }.map { MediaItem(it.src, it.name, LIB_VIDEO, it.srcLen, it.hasAudio) } +
+            clips.filter { it.kind == CLIP_IMAGE }.map { MediaItem(it.src, it.name, LIB_PICTURE) } +
+            overlays.filter { it.kind == OV_PICTURE && it.group == null }.map { MediaItem(it.src, it.name, LIB_PICTURE) } +
+            overlays.filter { it.kind == OV_VIDEO }.map { MediaItem(it.src, it.name, LIB_VIDEO, it.srcLen, it.hasAudio) } +
+            audio.map { MediaItem(it.src, it.name, LIB_SOUND, it.srcLen, true, it.src in videos) }
+        return (library + found).distinctBy { it.kind to it.src }
+    }
+    /** This project with [items] added to the shelf. */
+    fun shelve(items: List<MediaItem>) = copy(library = (library + items).distinctBy { it.kind to it.src })
+
+    /** Canvas size: the frame at 1080. */
+    val canvas get() = frameSize(aspect, 1080)
+    val mainLength get() = clips.sumOf { it.length }
+    val length get() = maxOf(mainLength, overlays.maxOfOrNull { it.end } ?: 0.0, audio.maxOfOrNull { it.end } ?: 0.0)
+
+    /** Where each main clip starts on the timeline. */
+    fun starts(): List<Double> {
+        var t = 0.0
+        return clips.map { c -> t.also { t += c.length } }
+    }
+
+    /** The main clip playing at timeline second [t] and its start, null past the end. */
+    fun clipAt(t: Double): Pair<VClip, Double>? {
+        var s = 0.0
+        for (c in clips) {
+            if (t < s + c.length) return c to s
+            s += c.length
+        }
+        return null
+    }
+}
+
+/** Point on the cubic bezier through (0,0) (x1,y1) (x2,y2) (1,1) whose x is [u]; returns its y. */
+fun bezier(x1: Float, y1: Float, x2: Float, y2: Float, u: Float): Float {
+    fun at(a: Float, b: Float, s: Float): Float { val r = 1 - s; return 3 * r * r * s * a + 3 * r * s * s * b + s * s * s }
+    var lo = 0f
+    var hi = 1f
+    var s = u
+    repeat(30) {
+        val x = at(x1, x2, s)
+        if (abs(x - u) < 1e-5f) return at(y1, y2, s)
+        if (x < u) lo = s else hi = s
+        s = (lo + hi) / 2
+    }
+    return at(y1, y2, s)
+}
+
+fun eased(k: Key, u: Float): Float =
+    if (k.ease == EASE_IN) bezier(.42f, 0f, 1f, 1f, u)
+    else if (k.ease == EASE_OUT) bezier(0f, 0f, .58f, 1f, u)
+    else if (k.ease == EASE_IN_OUT) bezier(.42f, 0f, .58f, 1f, u)
+    else if (k.ease == EASE_CUSTOM) bezier(k.c1x, k.c1y, k.c2x, k.c2y, u)
+    else u
+
+private fun lerp(a: Float, b: Float, f: Float) = a + (b - a) * f
+
+/** The overlay's state at [t] seconds from its start. */
+fun Overlay.stateAt(t: Double): Key {
+    val first = keys.first()
+    if (keys.size == 1 || t <= first.t) return first.copy(t = t)
+    val last = keys.last()
+    if (t >= last.t) return last.copy(t = t)
+    val i = keys.indexOfLast { it.t <= t }
+    val a = keys[i]
+    val b = keys[i + 1]
+    val f = eased(a, ((t - a.t) / (b.t - a.t)).toFloat())
+    return a.copy(
+        t = t, x = lerp(a.x, b.x, f), y = lerp(a.y, b.y, f), w = lerp(a.w, b.w, f), h = lerp(a.h, b.h, f),
+        rotation = lerp(a.rotation, b.rotation, f), opacity = lerp(a.opacity, b.opacity, f).coerceIn(0f, 1f),
+    )
+}
+
+/** Index of the key at [t] (within half a frame at 60 fps), or -1. */
+fun Overlay.keyAt(t: Double) = keys.indexOfFirst { abs(it.t - t) < 1 / 120.0 }
+
+/**
+ * Applies [f] at [t]. A still overlay (one key) changes as a whole; an animated one changes the key at [t],
+ * or gets a new key there.
+ */
+fun Overlay.edit(t: Double, f: (Key) -> Key): Overlay {
+    if (keys.size == 1) return copy(keys = listOf(f(keys[0])))
+    val i = keyAt(t)
+    if (i >= 0) return copy(keys = keys.mapIndexed { j, k -> if (j == i) f(k) else k })
+    return copy(keys = (keys + f(stateAt(t))).sortedBy { it.t })
+}
+
+/** Adds a key at [t] holding the current state. */
+fun Overlay.addKey(t: Double): Overlay = if (keyAt(t) >= 0) this else copy(keys = (keys + stateAt(t)).sortedBy { it.t })
+
+/** Removes the key at [t]; the last key always stays. */
+fun Overlay.removeKey(t: Double): Overlay {
+    val i = keyAt(t)
+    return if (i < 0 || keys.size == 1) this else copy(keys = keys.filterIndexed { j, _ -> j != i })
+}
+
+/** Draws a picture inside [w]x[h], keeping its shape, centred. */
+fun DrawScope.drawFitted(img: ImageBitmap, w: Float, h: Float) {
+    val s = min(w / img.width, h / img.height)
+    val dw = img.width * s
+    val dh = img.height * s
+    drawImage(
+        img, IntOffset.Zero, IntSize(img.width, img.height),
+        IntOffset(((w - dw) / 2).roundToInt(), ((h - dh) / 2).roundToInt()), IntSize(dw.roundToInt().coerceAtLeast(1), dh.roundToInt().coerceAtLeast(1)),
+    )
+}
+
+private fun backOut(p: Float): Float {
+    val c1 = 1.70158f
+    val q = p - 1f
+    return 1f + (c1 + 1f) * q * q * q + c1 * q * q
+}
+
+/** Where a video overlay's current frame sits in the picture map. */
+val Overlay.videoKey get() = "@$id"
+
+/** The picture an overlay shows, [chars] characters of it for a typewriter text. */
+fun Overlay.art(images: Map<String, ImageBitmap>, art: OverlayArt, chars: Int = -1): ImageBitmap? =
+    if (kind == OV_TEXT && text != null) art.text(text, chars)
+    else if (kind == OV_STICKER) art.sticker(sticker, tint)
+    else if (kind == OV_VIDEO) images[videoKey]
+    else images[src]
+
+/** Draws the overlays showing at timeline second [t], in canvas pixels (the caller scales). */
+fun DrawScope.drawOverlays(doc: VideoDoc, t: Double, images: Map<String, ImageBitmap>, art: OverlayArt) {
+    for (o in doc.overlays.filter { t >= it.at && t < it.end }.sortedBy { it.lane }) {
+        val local = t - o.at
+        val dur = min(o.animDur.toDouble(), o.length / 2)
+        var effect = ANIM_NONE
+        var p = 1f
+        if (o.animIn != ANIM_NONE && local < dur) { effect = o.animIn; p = (local / dur).toFloat() }
+        else if (o.animOut != ANIM_NONE && o.end - t < dur) { effect = o.animOut; p = ((o.end - t) / dur).toFloat() }
+        p = p.coerceIn(0f, 1f)
+        val typing = effect == ANIM_TYPE && o.kind == OV_TEXT && o.text != null
+        val img = o.art(images, art, if (typing) (o.text!!.text.length * p).toInt() else -1) ?: continue
+        val k = o.stateAt(local)
+        val e = 1f - (1f - p) * (1f - p) * (1f - p)
+        var alpha = k.opacity
+        var dy = 0f
+        var grow = 1f
+        var reveal = 1f
+        if (effect == ANIM_FADE) alpha *= p
+        else if (effect == ANIM_SLIDE) { dy = (1f - e) * k.h * .8f; alpha *= p }
+        else if (effect == ANIM_POP) { grow = .3f + .7f * backOut(p); alpha *= min(1f, p * 3f) }
+        else if (effect == ANIM_WIPE || (effect == ANIM_TYPE && !typing)) reveal = e
+        val pivot = Offset(k.x, k.y)
+        withTransform({
+            translate(0f, dy)
+            rotate(k.rotation, pivot)
+            scale((if (k.flipH) -1f else 1f) * grow, (if (k.flipV) -1f else 1f) * grow, pivot)
+        }) {
+            val left = k.x - k.w / 2
+            val top = k.y - k.h / 2
+            clipRect(left, top - 1f, left + k.w * reveal, top + k.h + 1f) {
+                drawImage(
+                    img, IntOffset.Zero, IntSize(img.width, img.height),
+                    IntOffset(left.roundToInt(), top.roundToInt()),
+                    IntSize(k.w.roundToInt().coerceAtLeast(1), k.h.roundToInt().coerceAtLeast(1)),
+                    alpha = alpha,
+                )
+            }
+        }
+    }
+}
+
+

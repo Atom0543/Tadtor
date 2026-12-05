@@ -1,0 +1,508 @@
+package app.tadtor.video
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FormatBold
+import androidx.compose.material.icons.outlined.FormatItalic
+import androidx.compose.material.icons.outlined.FormatAlignCenter
+import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.focus.onFocusChanged
+import app.tadtor.ALIGN_CENTER
+import app.tadtor.ALIGN_LEFT
+import app.tadtor.ALIGN_RIGHT
+import app.tadtor.ColorRow
+import app.tadtor.Fonts
+import app.tadtor.OverlayArt
+import app.tadtor.TextSpec
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Flip
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import app.tadtor.ChoiceRow
+import app.tadtor.Gap
+import app.tadtor.NumberField
+import app.tadtor.Palette
+import app.tadtor.PanelDivider
+import app.tadtor.PanelSection
+import app.tadtor.ProjectMeta
+import app.tadtor.Store
+import app.tadtor.TYPE_IMAGE
+import app.tadtor.ToolButton
+import app.tadtor.fmtTime
+import app.tadtor.toImageBitmap
+import app.tadtor.tr
+
+@Composable
+private fun Title(text: String, sub: String = "") {
+    Text(text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp))
+    if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(start = 16.dp))
+}
+
+@Composable
+private fun DeleteButton(label: String, onClick: () -> Unit) {
+    Box(Modifier.padding(16.dp)) {
+        OutlinedButton(onClick = onClick) {
+            Icon(Icons.Outlined.Delete, null, Modifier.size(16.dp), tint = Palette.danger)
+            Gap(6)
+            Text(label, color = Palette.danger)
+        }
+    }
+}
+
+/** The project's length and how-to; with [onDoc] (the background picked) also the colour behind the video. */
+@Composable
+fun ProjectPanel(doc: VideoDoc, onDoc: ((VideoDoc) -> Unit)?) {
+    Title(tr("โปรเจกต์วิดีโอ", "Video project"), tr("ยาว ${fmtTime(doc.length)} · ${listOf("16:9", "9:16", "1:1")[doc.aspect]}", "Length ${fmtTime(doc.length)} · ${listOf("16:9", "9:16", "1:1")[doc.aspect]}"))
+    if (onDoc != null) {
+        PanelSection(tr("สีพื้นหลัง", "Background colour")) {
+            ColorRow(doc.background, { onDoc(doc.copy(background = it)) })
+        }
+        PanelDivider()
+    }
+    Text(
+        tr(
+            "คลิกพื้นที่ว่างบนจอเพื่อเปลี่ยนสีพื้นหลัง ลากสื่อจากแผงซ้ายไปวางบนจอหรือไทม์ไลน์ได้ ลากคลิปในแถววิดีโอเพื่อสลับลำดับ ลากขอบเพื่อตัดหัวท้าย กด S เพื่อแบ่งที่เส้นเวลา คลิกของบนจอเพื่อย้าย ย่อขยาย หมุน กด Ctrl ค้างแล้วคลิกเพื่อเลือกหลายชิ้น",
+            "Click an empty part of the frame to change the background colour. Drag media from the left onto the frame or the timeline. Drag clips on the video row to reorder, drag edges to trim, S splits at the playhead. Click things on screen to move, resize, rotate. Ctrl+click picks several.",
+        ),
+        style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(16.dp),
+    )
+}
+
+/** A main-track clip: speed and its own sound. */
+@Composable
+fun ClipPanel(
+    clip: VClip,
+    onPreview: ((VClip) -> VClip) -> Unit,
+    onChange: ((VClip) -> VClip) -> Unit,
+    onDelete: () -> Unit,
+) {
+    Title(clip.name, tr("ยาว ${fmtTime(clip.length)}", "Length ${fmtTime(clip.length)}"))
+    if (clip.kind != CLIP_VIDEO) {
+        PanelSection(tr("แสดงนาน", "Shows for")) {
+            NumberField(tr("วินาที", "Sec"), clip.outS.toFloat(), { v -> onPreview { it.copy(outS = v.toDouble()) } }, { v -> onChange { it.copy(outS = v.toDouble()) } }, Modifier.fillMaxWidth(), suffix = "s", step = .05f, min = .1f, max = 3600f, decimals = 2)
+        }
+        if (clip.kind == CLIP_COLOR) PanelSection(tr("สีหน้า", "Slide colour")) { ColorRow(clip.color, { c -> onChange { it.copy(color = c) } }) }
+    } else {
+        PanelSection(tr("ความเร็ว", "Speed")) {
+            NumberField(tr("เท่า", "×"), clip.speed, { v -> onPreview { it.copy(speed = v) } }, { v -> onChange { it.copy(speed = v) } }, Modifier.fillMaxWidth(), suffix = "×", step = .01f, min = .25f, max = 4f, decimals = 2)
+        }
+        if (clip.hasAudio) {
+            PanelSection(tr("เสียงต้นฉบับ", "Original sound")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    NumberField(tr("ดัง", "Vol"), clip.volume * 100f, { v -> onPreview { it.copy(volume = v / 100f) } }, { v -> onChange { it.copy(volume = v / 100f) } }, Modifier.weight(1f), suffix = "%", min = 0f, max = 400f)
+                    Gap(8)
+                    ToolButton(
+                        if (clip.muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                        if (clip.muted) tr("เปิดเสียงต้นฉบับ", "Unmute original") else tr("ปิดเสียงต้นฉบับ", "Mute original"),
+                        { onChange { it.copy(muted = !it.muted) } }, selected = clip.muted,
+                    )
+                }
+            }
+        }
+        if (clip.cutout.isNotEmpty()) {
+            PanelSection(tr("ลบพื้นหลังแล้ว", "Background removed")) {
+                Text(
+                    tr("ถ้ายืดคลิปให้ยาวกว่าตอนลบพื้นหลัง ส่วนที่เกินจะว่าง กดลบพื้นหลังใหม่อีกครั้ง", "If you lengthen the clip past the part that was processed, run background removal again."),
+                    style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
+                )
+                TextButton(onClick = { onChange { it.copy(cutout = "") } }) { Text(tr("ใช้ภาพเดิม", "Use the original picture")) }
+            }
+        }
+    }
+    PanelDivider()
+    DeleteButton(tr("ลบคลิปนี้", "Delete clip"), onDelete)
+}
+
+/** Look of a text overlay. [onPreview] while typing or dragging, [onChange] for a finished change. */
+@Composable
+fun TextSection(spec: TextSpec, art: OverlayArt, onPreview: (TextSpec) -> Unit, onChange: (TextSpec) -> Unit, onAddFont: () -> Unit) {
+    PanelSection(tr("ข้อความ", "Text")) {
+        var draft by remember(spec.text) { mutableStateOf(spec.text) }
+        var focused by remember { mutableStateOf(false) }
+        OutlinedTextField(
+            draft, { draft = it; onPreview(spec.copy(text = it)) },
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (focused && !it.isFocused) onChange(spec.copy(text = draft)); focused = it.isFocused },
+            minLines = 2, maxLines = 6, textStyle = MaterialTheme.typography.bodyLarge,
+        )
+    }
+    PanelSection(tr("ฟอนต์", "Font")) {
+        var open by remember { mutableStateOf(false) }
+        Box {
+            Row(
+                Modifier.fillMaxWidth().height(38.dp).clip(RoundedCornerShape(8.dp)).background(Palette.ground).clickable { open = true }.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(spec.font, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp), tint = Palette.textDim)
+            }
+            DropdownMenu(open, onDismissRequest = { open = false }, containerColor = Palette.raised, modifier = Modifier.heightIn(max = 460.dp)) {
+                for (f in Fonts.faces) {
+                    DropdownMenuItem(
+                        text = {
+                            val img = remember(f.name) { art.text(TextSpec("${f.name}  กขค Abc", f.name, 40f)) }
+                            if (img != null) Image(img, f.name, Modifier.height(22.dp), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
+                            else Text(f.name)
+                        },
+                        onClick = { open = false; onChange(spec.copy(font = f.name)) },
+                    )
+                }
+                PanelDivider()
+                DropdownMenuItem(
+                    text = { Text(tr("เพิ่มฟอนต์ของคุณ (.ttf / .otf)", "Add your own font (.ttf / .otf)"), color = Palette.accent) },
+                    leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = Palette.accent) },
+                    onClick = { open = false; onAddFont() },
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NumberField(tr("ขนาด", "Size"), spec.size, { v -> onPreview(spec.copy(size = v)) }, { v -> onChange(spec.copy(size = v)) }, Modifier.weight(1f), min = 8f, max = 600f)
+            Gap(6)
+            ToolButton(Icons.Outlined.FormatBold, tr("ตัวหนา", "Bold"), { onChange(spec.copy(bold = !spec.bold)) }, selected = spec.bold)
+            ToolButton(Icons.Outlined.FormatItalic, tr("ตัวเอียง", "Italic"), { onChange(spec.copy(italic = !spec.italic)) }, selected = spec.italic)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row {
+            ToolButton(Icons.AutoMirrored.Outlined.FormatAlignLeft, tr("ชิดซ้าย", "Align left"), { onChange(spec.copy(align = ALIGN_LEFT)) }, selected = spec.align == ALIGN_LEFT)
+            ToolButton(Icons.Outlined.FormatAlignCenter, tr("กึ่งกลาง", "Centre"), { onChange(spec.copy(align = ALIGN_CENTER)) }, selected = spec.align == ALIGN_CENTER)
+            ToolButton(Icons.AutoMirrored.Outlined.FormatAlignRight, tr("ชิดขวา", "Align right"), { onChange(spec.copy(align = ALIGN_RIGHT)) }, selected = spec.align == ALIGN_RIGHT)
+        }
+    }
+    PanelSection(tr("สีตัวอักษร", "Text colour")) { ColorRow(spec.color, { onChange(spec.copy(color = it)) }) }
+    PanelSection(tr("ขอบตัวอักษร", "Outline")) {
+        NumberField(tr("หนา", "Width"), spec.stroke, { v -> onPreview(spec.copy(stroke = v)) }, { v -> onChange(spec.copy(stroke = v)) }, Modifier.fillMaxWidth(), min = 0f, max = 60f)
+        Spacer(Modifier.height(8.dp))
+        ColorRow(spec.strokeColor, { onChange(spec.copy(strokeColor = it, stroke = if (spec.stroke == 0f) spec.size * .06f else spec.stroke)) })
+    }
+    PanelSection(tr("พื้นหลังข้อความ", "Text background")) { ColorRow(spec.bg, { onChange(spec.copy(bg = it)) }, clearLabel = tr("ไม่มี", "None")) }
+}
+
+/** Entrance and exit effects of a text. */
+@Composable
+fun EffectSection(o: Overlay, onChange: (Overlay) -> Unit) {
+    val names = listOf(tr("ไม่มี", "None"), tr("จาง", "Fade"), tr("เลื่อน", "Slide"), tr("เด้ง", "Pop"), tr("กวาด", "Wipe"), tr("พิมพ์ทีละตัว", "Typewriter"))
+    PanelSection(tr("เอฟเฟกต์ตอนขึ้น", "Entrance effect")) { ChoiceRow("", names, o.animIn) { onChange(o.copy(animIn = it)) } }
+    PanelSection(tr("เอฟเฟกต์ตอนหาย", "Exit effect")) { ChoiceRow("", names, o.animOut) { onChange(o.copy(animOut = it)) } }
+    if (o.animIn != ANIM_NONE || o.animOut != ANIM_NONE) {
+        PanelSection(tr("ความยาวเอฟเฟกต์", "Effect length")) {
+            NumberField(tr("วินาที", "Sec"), o.animDur, { v -> onChange(o.copy(animDur = v)) }, { v -> onChange(o.copy(animDur = v)) }, Modifier.fillMaxWidth(), suffix = "s", step = .02f, min = .1f, max = 5f, decimals = 2)
+        }
+    }
+}
+
+/** An overlay: [head] (its own look), then timing, keyframes, transform, easing. [t] is the playhead, seconds from the overlay's start. */
+@Composable
+fun OverlayPanel(
+    o: Overlay,
+    t: Double,
+    onPreview: (Overlay) -> Unit,
+    onChange: (Overlay) -> Unit,
+    onSeek: (Double) -> Unit,
+    onUngroup: () -> Unit,
+    onDelete: () -> Unit,
+    head: @Composable () -> Unit,
+) {
+    val inside = t >= 0 && t <= o.length
+    val rt = t.coerceIn(0.0, o.length)
+    val k = o.stateAt(rt)
+    fun prev(f: (Key) -> Key) = onPreview(o.edit(rt, f))
+    fun set(f: (Key) -> Key) = onChange(o.edit(rt, f))
+    Title(o.name, if (o.group != null) tr("กลุ่มจากโปรเจกต์รูปภาพ", "Group from an image project") else "")
+    head()
+    PanelSection(tr("ช่วงเวลา", "Timing")) {
+        Row {
+            NumberField(tr("เริ่ม", "Start"), o.at.toFloat(), { v -> onPreview(o.copy(at = v.toDouble())) }, { v -> onChange(o.copy(at = v.toDouble())) }, Modifier.weight(1f), suffix = "s", step = .05f, min = 0f, decimals = 2)
+            Gap(8)
+            NumberField(tr("นาน", "Dur"), o.length.toFloat(), { v -> onPreview(o.copy(length = v.toDouble())) }, { v -> onChange(o.copy(length = v.toDouble())) }, Modifier.weight(1f), suffix = "s", step = .05f, min = .1f, decimals = 2)
+        }
+    }
+    PanelSection(tr("คีย์เฟรม", "Keyframes")) {
+        val at = o.keyAt(rt)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ToolButton(Icons.Outlined.ChevronLeft, tr("คีย์ก่อนหน้า", "Previous key"), { o.keys.lastOrNull { it.t < rt - 1e-3 }?.let { onSeek(o.at + it.t) } })
+            ToolButton(Icons.Outlined.AddCircleOutline, tr("เพิ่มคีย์ที่เส้นเวลา", "Add key at playhead"), { onChange(o.addKey(rt)) }, enabled = inside && at < 0)
+            ToolButton(Icons.Outlined.RemoveCircleOutline, tr("ลบคีย์นี้", "Remove this key"), { onChange(o.removeKey(rt)) }, enabled = at >= 0 && o.keys.size > 1)
+            ToolButton(Icons.Outlined.ChevronRight, tr("คีย์ถัดไป", "Next key"), { o.keys.firstOrNull { it.t > rt + 1e-3 }?.let { onSeek(o.at + it.t) } })
+            Gap(8)
+            Text(
+                if (o.keys.size == 1) tr("ภาพนิ่ง (เพิ่มคีย์เพื่อให้เคลื่อนไหว)", "Still (add a key to animate)")
+                else if (at >= 0) tr("คีย์ ${at + 1} จาก ${o.keys.size}", "Key ${at + 1} of ${o.keys.size}")
+                else tr("${o.keys.size} คีย์ · แก้ค่าแล้วจะเพิ่มคีย์ให้", "${o.keys.size} keys · editing adds one"),
+                style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
+            )
+        }
+    }
+    PanelSection(tr("ตำแหน่ง", "Position")) {
+        Row {
+            NumberField("X", k.x, { v -> prev { it.copy(x = v) } }, { v -> set { it.copy(x = v) } }, Modifier.weight(1f))
+            Gap(8)
+            NumberField("Y", k.y, { v -> prev { it.copy(y = v) } }, { v -> set { it.copy(y = v) } }, Modifier.weight(1f))
+        }
+    }
+    PanelSection(tr("ขนาด", "Size")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val ratio = k.h / k.w
+            fun withW(c: Key, v: Float) = if (o.lockRatio) c.copy(w = v, h = v * ratio) else c.copy(w = v)
+            fun withH(c: Key, v: Float) = if (o.lockRatio) c.copy(h = v, w = v / ratio) else c.copy(h = v)
+            NumberField(tr("กว้าง", "W"), k.w, { v -> prev { withW(it, v) } }, { v -> set { withW(it, v) } }, Modifier.weight(1f), min = 1f)
+            ToolButton(
+                if (o.lockRatio) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                if (o.lockRatio) tr("ปลดล็อกสัดส่วน", "Unlock proportions") else tr("ล็อกสัดส่วน", "Lock proportions"),
+                { onChange(o.copy(lockRatio = !o.lockRatio)) }, selected = o.lockRatio,
+            )
+            NumberField(tr("สูง", "H"), k.h, { v -> prev { withH(it, v) } }, { v -> set { withH(it, v) } }, Modifier.weight(1f), min = 1f)
+        }
+    }
+    PanelSection(tr("หมุนและความโปร่งใส", "Rotation and opacity")) {
+        Row {
+            NumberField(tr("หมุน", "Rot"), k.rotation, { v -> prev { it.copy(rotation = v) } }, { v -> set { it.copy(rotation = v) } }, Modifier.weight(1f), suffix = "°", decimals = 1, step = .5f)
+            Gap(8)
+            NumberField(tr("ทึบ", "Op"), k.opacity * 100f, { v -> prev { it.copy(opacity = v / 100f) } }, { v -> set { it.copy(opacity = v / 100f) } }, Modifier.weight(1f), suffix = "%", min = 0f, max = 100f, step = .5f)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ToolButton(Icons.Outlined.Flip, tr("พลิกแนวนอน", "Flip horizontally"), { set { it.copy(flipH = !it.flipH) } }, selected = k.flipH)
+            Text(tr("พลิกซ้าย-ขวา", "Flip H"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
+            Gap(12)
+            Box(Modifier.rotate(90f)) { ToolButton(Icons.Outlined.Flip, tr("พลิกแนวตั้ง", "Flip vertically"), { set { it.copy(flipV = !it.flipV) } }, selected = k.flipV) }
+            Text(tr("พลิกบน-ล่าง", "Flip V"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
+        }
+    }
+    // easing belongs to the key a segment starts from
+    val from = o.keys.indexOfLast { it.t <= rt + 1 / 120.0 }
+    if (o.keys.size > 1 && from >= 0 && from < o.keys.size - 1) {
+        val key = o.keys[from]
+        fun setKey(f: (Key) -> Key, commit: Boolean) {
+            val next = o.copy(keys = o.keys.mapIndexed { i, c -> if (i == from) f(c) else c })
+            if (commit) onChange(next) else onPreview(next)
+        }
+        PanelDivider()
+        PanelSection(tr("การเคลื่อนไหว (คีย์ ${from + 1} → ${from + 2})", "Easing (key ${from + 1} → ${from + 2})")) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ChoiceRow("", listOf(tr("คงที่", "Linear"), tr("เร่ง", "In"), tr("ผ่อน", "Out")), if (key.ease <= EASE_OUT) key.ease else -1) { e -> setKey({ it.copy(ease = e) }, true) }
+                ChoiceRow("", listOf(tr("เร่งแล้วผ่อน", "In-out"), tr("กำหนดเอง", "Custom")), if (key.ease == EASE_IN_OUT) 0 else if (key.ease == EASE_CUSTOM) 1 else -1) { e ->
+                    setKey({ it.copy(ease = if (e == 0) EASE_IN_OUT else EASE_CUSTOM) }, true)
+                }
+                if (key.ease == EASE_CUSTOM) {
+                    BezierEditor(key, onPreview = { f -> setKey(f, false) }, onCommit = { f -> setKey(f, true) })
+                    Row {
+                        NumberField("x1", key.c1x, { v -> setKey({ it.copy(c1x = v) }, false) }, { v -> setKey({ it.copy(c1x = v) }, true) }, Modifier.weight(1f), step = .01f, min = 0f, max = 1f, decimals = 2)
+                        Gap(6)
+                        NumberField("y1", key.c1y, { v -> setKey({ it.copy(c1y = v) }, false) }, { v -> setKey({ it.copy(c1y = v) }, true) }, Modifier.weight(1f), step = .01f, min = -1f, max = 2f, decimals = 2)
+                    }
+                    Row {
+                        NumberField("x2", key.c2x, { v -> setKey({ it.copy(c2x = v) }, false) }, { v -> setKey({ it.copy(c2x = v) }, true) }, Modifier.weight(1f), step = .01f, min = 0f, max = 1f, decimals = 2)
+                        Gap(6)
+                        NumberField("y2", key.c2y, { v -> setKey({ it.copy(c2y = v) }, false) }, { v -> setKey({ it.copy(c2y = v) }, true) }, Modifier.weight(1f), step = .01f, min = -1f, max = 2f, decimals = 2)
+                    }
+                }
+            }
+        }
+    }
+    PanelDivider()
+    if (o.group != null) {
+        TextButton(onClick = onUngroup, modifier = Modifier.padding(start = 8.dp, top = 8.dp)) {
+            Icon(Icons.AutoMirrored.Outlined.CallSplit, null, Modifier.size(17.dp))
+            Gap(6)
+            Text(tr("แยกกลุ่มเป็นรูปย่อย", "Ungroup into pictures"))
+        }
+    }
+    DeleteButton(tr("ลบชิ้นนี้", "Delete"), onDelete)
+}
+
+/** Drag the two handles to shape a custom ease curve. */
+@Composable
+private fun BezierEditor(key: Key, onPreview: ((Key) -> Key) -> Unit, onCommit: ((Key) -> Key) -> Unit) {
+    val keyNow by rememberUpdatedState(key)
+    Canvas(
+        Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(8.dp)).background(Palette.ground)
+            .pointerInput(Unit) {
+                val pad = 18.dp.toPx()
+                fun toUnit(p: Offset) = Offset(((p.x - pad) / (size.width - pad * 2)).coerceIn(0f, 1f), (1f - (p.y - pad) / (size.height - pad * 2)).coerceIn(-1f, 2f))
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val k = keyNow
+                    val u = toUnit(down.position)
+                    val first = (Offset(k.c1x, k.c1y) - u).getDistance() <= (Offset(k.c2x, k.c2y) - u).getDistance()
+                    var last: (Key) -> Key = { it }
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) break
+                        c.consume()
+                        val q = toUnit(c.position)
+                        last = if (first) { it -> it.copy(c1x = q.x, c1y = q.y) } else { it -> it.copy(c2x = q.x, c2y = q.y) }
+                        onPreview(last)
+                    }
+                    onCommit(last)
+                }
+            },
+    ) {
+        val pad = 18.dp.toPx()
+        val w = size.width - pad * 2
+        val h = size.height - pad * 2
+        fun pt(x: Float, y: Float) = Offset(pad + x * w, pad + (1 - y) * h)
+        drawRect(Palette.line, pt(0f, 1f), androidx.compose.ui.geometry.Size(w, h), style = Stroke(1f))
+        val curve = Path().apply {
+            moveTo(pt(0f, 0f).x, pt(0f, 0f).y)
+            for (i in 1..40) { val u = i / 40f; val p = pt(u, eased(key, u)); lineTo(p.x, p.y) }
+        }
+        drawLine(Palette.textFaint, pt(0f, 0f), pt(key.c1x, key.c1y), 1.5f)
+        drawLine(Palette.textFaint, pt(1f, 1f), pt(key.c2x, key.c2y), 1.5f)
+        drawPath(curve, Palette.accent, style = Stroke(2.5f))
+        for (p in listOf(pt(key.c1x, key.c1y), pt(key.c2x, key.c2y))) {
+            drawCircle(Color.White, 6.dp.toPx(), p)
+            drawCircle(Palette.accent, 6.dp.toPx(), p, style = Stroke(2f))
+        }
+    }
+}
+
+/** Lists image projects to bring in as a group. */
+@Composable
+fun ImageProjectPicker(currentId: String, onClose: () -> Unit, onPick: (ProjectMeta) -> Unit) {
+    val projects = remember { Store.listProjects().filter { it.type == TYPE_IMAGE && it.id != currentId } }
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.width(460.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(20.dp)) {
+            Text(tr("ใส่งานจากโปรเจกต์รูปภาพ", "Insert an image project"), style = MaterialTheme.typography.titleLarge)
+            Text(tr("จะเข้ามาเป็นกลุ่ม แยกกลุ่มได้ทีหลัง", "It comes in as a group you can split later"), style = MaterialTheme.typography.bodySmall, color = Palette.textDim)
+            Spacer(Modifier.height(14.dp))
+            if (projects.isEmpty()) Text(tr("ยังไม่มีโปรเจกต์รูปภาพ", "No image projects yet"), color = Palette.textFaint)
+            LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(projects, key = { it.id }) { p ->
+                    val thumb = remember(p.id) { Store.readThumbnail(p.id)?.toImageBitmap() }
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, Palette.line, RoundedCornerShape(8.dp))
+                            .clickable { onPick(p) }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)).background(Palette.ground), contentAlignment = Alignment.Center) {
+                            thumb?.let { Image(it, null, Modifier.size(56.dp), contentScale = ContentScale.Fit) }
+                        }
+                        Gap(12)
+                        Text(p.name, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = onClose) { Text(tr("ปิด", "Close")) } }
+        }
+    }
+}
+
+/** A new video: pick its frame shape, then start from videos on this computer ([onFiles]) or empty ([onBlank]). */
+@Composable
+fun NewVideoDialog(onClose: () -> Unit, onFiles: (Int) -> Unit, onBlank: (Int) -> Unit) {
+    var aspect by remember { mutableStateOf(-1) }
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.width(560.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp)) {
+            Text(tr("วิดีโอใหม่", "New video"), style = MaterialTheme.typography.titleLarge)
+            Text(tr("เลือกสัดส่วนภาพ แล้วเลือกว่าจะเริ่มอย่างไร", "Pick the frame shape, then how to start"), style = MaterialTheme.typography.bodyMedium, color = Palette.textDim)
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val shapes = listOf(
+                    Triple(ASPECT_16_9, tr("แนวนอน 16:9", "Landscape 16:9"), "YouTube"),
+                    Triple(ASPECT_9_16, tr("แนวตั้ง 9:16", "Portrait 9:16"), "TikTok · Reels · Shorts"),
+                    Triple(ASPECT_1_1, tr("จัตุรัส 1:1", "Square 1:1"), tr("โพสต์", "Posts")),
+                )
+                for ((a, name, use) in shapes) {
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                            .background(if (aspect == a) Palette.accent.copy(alpha = .12f) else Color.Transparent)
+                            .border(if (aspect == a) 2.dp else 1.dp, if (aspect == a) Palette.accent else Palette.line, RoundedCornerShape(10.dp))
+                            .clickable { aspect = a }.padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.height(96.dp), contentAlignment = Alignment.Center) {
+                            val (w, h) = frameSize(a, 54)
+                            Box(Modifier.size(w.dp, h.dp).clip(RoundedCornerShape(5.dp)).background(Palette.video.copy(alpha = .25f)).border(2.dp, Palette.video, RoundedCornerShape(5.dp)))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(name, style = MaterialTheme.typography.titleSmall)
+                        Text(use, style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, maxLines = 1)
+                    }
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                StartChoice(Icons.Outlined.VideoLibrary, tr("เปิดวิดีโอจากเครื่อง", "Open videos"), tr("เลือกไฟล์แล้วเริ่มตัดต่อเลย", "Pick files and start editing"), aspect >= 0, Modifier.weight(1f)) { onFiles(aspect) }
+                StartChoice(Icons.Outlined.Add, tr("เริ่มแบบเปล่า", "Start empty"), tr("ใส่รูป วิดีโอ ข้อความทีหลัง เรียงเป็นสไลด์ได้", "Add pictures, videos, text later, like slides"), aspect >= 0, Modifier.weight(1f)) { onBlank(aspect) }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = onClose) { Text(tr("ยกเลิก", "Cancel")) } }
+        }
+    }
+}
+
+@Composable
+private fun StartChoice(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, hint: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.clip(RoundedCornerShape(10.dp)).background(if (enabled) Palette.ground else Palette.ground.copy(alpha = .4f))
+            .clickable(enabled = enabled, onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(24.dp), tint = if (enabled) Palette.accent else Palette.textFaint)
+        Gap(12)
+        Column {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = if (enabled) Palette.text else Palette.textFaint)
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+        }
+    }
+}

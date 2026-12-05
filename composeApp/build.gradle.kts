@@ -1,0 +1,82 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    id("org.jetbrains.kotlin.multiplatform")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+    id("org.jetbrains.compose")
+    id("com.android.application")
+}
+
+kotlin {
+    jvmToolchain(17)
+    androidTarget()
+    jvm("desktop")
+
+    sourceSets {
+        commonMain.dependencies {
+            implementation(compose.runtime)
+            implementation(compose.foundation)
+            implementation(compose.material3)
+            implementation(compose.materialIconsExtended)
+            implementation(compose.components.resources)
+            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+            implementation("org.jetbrains.kotlinx:kotlinx-io-core:0.6.0")
+        }
+        val desktopMain by getting {
+            dependencies {
+                implementation(compose.desktop.currentOs)
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
+                implementation("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+                implementation("org.lwjgl:lwjgl:3.3.4")
+                implementation("org.lwjgl:lwjgl-nfd:3.3.4")
+                runtimeOnly("org.lwjgl:lwjgl:3.3.4:natives-windows")
+                runtimeOnly("org.lwjgl:lwjgl-nfd:3.3.4:natives-windows")
+            }
+        }
+        val desktopTest by getting {
+            dependencies { implementation(kotlin("test")) }
+        }
+        androidMain.dependencies {
+            implementation("androidx.activity:activity-compose:1.9.3")
+        }
+    }
+}
+
+android {
+    namespace = "app.tadtor"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "app.tadtor"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 6
+        versionName = "0.2.4"
+    }
+}
+
+compose.desktop {
+    application {
+        mainClass = "app.tadtor.MainKt"
+        nativeDistributions {
+            targetFormats(TargetFormat.Msi, TargetFormat.Exe)
+            packageName = "Tadtor"
+            packageVersion = "0.2.4"
+            modules("java.instrument", "jdk.unsupported")
+            windows {
+                menu = true
+                shortcut = true
+                perUserInstall = true
+                dirChooser = true
+                iconFile.set(project.file("icon/tadtor.ico"))
+                upgradeUuid = "5d0f6c1e-8a3b-4f7e-9c2d-1b7a4e3f9a60"
+            }
+        }
+    }
+}
+
+// Tests write projects into the build folder, never into the user's real %APPDATA%\Tadtor.
+tasks.withType<Test>().configureEach {
+    environment("APPDATA", layout.buildDirectory.dir("test-appdata").get().asFile.absolutePath)
+}

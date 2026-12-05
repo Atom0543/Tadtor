@@ -1,0 +1,203 @@
+package app.tadtor
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import app.tadtor.cover.CoverTool
+import app.tadtor.image.ImageEditor
+import app.tadtor.audio.AudioEditor
+import app.tadtor.video.NewVideoDialog
+import app.tadtor.video.VideoEditor
+import app.tadtor.video.createVideoProject
+import app.tadtor.video.videoExts
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
+
+const val SCREEN_HOME = 0
+const val SCREEN_PROJECT = 1
+const val SCREEN_COVER = 2
+const val SCREEN_SETTINGS = 3
+
+@Composable
+fun App() {
+    var settings by remember { mutableStateOf(Store.loadSettings()) }
+    var projects by remember { mutableStateOf(Store.listProjects()) }
+    var screen by remember { mutableStateOf(SCREEN_HOME) }
+    var current by remember { mutableStateOf<ProjectMeta?>(null) }
+    var ffmpeg by remember { mutableStateOf<String?>(null) }
+    var newVideo by remember { mutableStateOf(false) }
+    var startFiles by remember { mutableStateOf(emptyList<String>()) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { Fonts.install() }; Stickers.load() } }
+    LaunchedEffect(settings.ffmpeg) {
+        ffmpeg = withContext(Dispatchers.IO) { findFfmpeg(settings.ffmpeg) }
+        ffmpegExe = ffmpeg
+    }
+
+    TadtorTheme(settings.lang) {
+        val names = listOf("", tr("วิดีโอ", "Video"), tr("เสียง", "Audio"), tr("รูปภาพ", "Image"))
+        val open = current
+        val home = { projects = Store.listProjects(); startFiles = emptyList(); screen = SCREEN_HOME }
+        if (screen == SCREEN_PROJECT && open != null && open.type == TYPE_IMAGE) {
+            ImageEditor(open, onBack = home, onRename = { current = Store.rename(open, it) })
+        } else if (screen == SCREEN_PROJECT && open != null && ffmpeg == null) {
+            Column(Modifier.fillMaxSize().background(Palette.ground)) {
+                BackBar(open.name, home, dot = typeColor(open.type))
+                FfmpegMissing(onSettings = { screen = SCREEN_SETTINGS })
+            }
+        } else if (screen == SCREEN_PROJECT && open != null && open.type == TYPE_AUDIO) {
+            AudioEditor(open, onBack = home, onRename = { current = Store.rename(open, it) })
+        } else if (screen == SCREEN_PROJECT && open != null) {
+            VideoEditor(open, startFiles, onBack = home, onRename = { current = Store.rename(open, it) })
+        } else if (screen == SCREEN_COVER) {
+            CoverTool(onBack = home)
+        } else if (screen == SCREEN_SETTINGS) {
+            SettingsScreen(settings, ffmpeg, onBack = home, onChange = { settings = it; Store.saveSettings(it) })
+        } else {
+            HomeScreen(
+                projects = projects,
+                onSettings = { screen = SCREEN_SETTINGS },
+                onCreate = { type ->
+                    val n = projects.count { it.type == type } + 1
+                    if (type == TYPE_VIDEO) newVideo = true
+                    else { current = Store.createProject(type, "${names[type]} $n"); screen = SCREEN_PROJECT }
+                },
+                onOpen = { current = it; screen = SCREEN_PROJECT },
+                onRename = { p, name -> Store.rename(p, name); projects = Store.listProjects() },
+                onDelete = { Store.deleteProject(it.id); projects = Store.listProjects() },
+                onCoverTool = { screen = SCREEN_COVER },
+            )
+        }
+        if (newVideo) {
+            val title = tr("เลือกวิดีโอ", "Choose videos")
+            val n = projects.count { it.type == TYPE_VIDEO } + 1
+            NewVideoDialog(
+                onClose = { newVideo = false },
+                onBlank = { aspect ->
+                    newVideo = false
+                    current = createVideoProject("${names[TYPE_VIDEO]} $n", aspect)
+                    startFiles = emptyList()
+                    screen = SCREEN_PROJECT
+                },
+                onFiles = { aspect ->
+                    newVideo = false
+                    scope.launch {
+                        val files = pickFiles(title, videoExts, multiple = true)
+                        if (files.isEmpty()) return@launch
+                        current = createVideoProject("${names[TYPE_VIDEO]} $n", aspect)
+                        startFiles = files
+                        screen = SCREEN_PROJECT
+                    }
+                },
+            )
+        }
+    }
+}
+
+/** Top bar of every screen except home: back, title, then the screen's own actions. */
+@Composable
+fun BackBar(title: String, onBack: () -> Unit, dot: Color? = null, onTitle: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().height(52.dp).background(Palette.panel).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, tr("กลับหน้าแรก", "Back to home")) }
+        Spacer(Modifier.width(4.dp))
+        if (dot != null) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            title, style = MaterialTheme.typography.titleMedium,
+            modifier = if (onTitle != null) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onTitle).padding(horizontal = 6.dp, vertical = 4.dp) else Modifier,
+        )
+        Spacer(Modifier.weight(1f))
+        actions()
+    }
+}
+
+@Composable
+internal fun SettingsScreen(settings: Settings, ffmpeg: String?, onBack: () -> Unit, onChange: (Settings) -> Unit) {
+    Column(Modifier.fillMaxSize().background(Palette.ground)) {
+        BackBar(tr("ตั้งค่า", "Settings"), onBack)
+        Box(Modifier.fillMaxWidth().padding(top = 32.dp), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 32.dp)) {
+                Text(tr("ภาษา", "Language"), style = MaterialTheme.typography.titleMedium)
+                Text(tr("ภาษาของเมนูและข้อความทั้งแอป", "Language for menus and text across the app"), style = MaterialTheme.typography.bodyMedium, color = Palette.textDim)
+                Spacer(Modifier.height(14.dp))
+                Column(Modifier.clip(RoundedCornerShape(12.dp)).border(1.dp, Palette.line, RoundedCornerShape(12.dp))) {
+                    LangRow("ไทย", "Thai", settings.lang == LANG_TH) { onChange(settings.copy(lang = LANG_TH)) }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+                    LangRow("English", "อังกฤษ", settings.lang == LANG_EN) { onChange(settings.copy(lang = LANG_EN)) }
+                }
+                Spacer(Modifier.height(32.dp))
+                Text("FFmpeg", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    tr("ใช้ตัด ต่อ และส่งออกเสียงกับวิดีโอ ปล่อยว่างไว้เพื่อให้แอปหาเอง", "Cuts, joins and exports sound and video. Leave empty to let the app find it."),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.textDim,
+                )
+                Spacer(Modifier.height(10.dp))
+                var path by remember { mutableStateOf(settings.ffmpeg) }
+                OutlinedTextField(
+                    path, { path = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("C:\\ffmpeg\\bin\\ffmpeg.exe") },
+                    trailingIcon = { TextButton(onClick = { onChange(settings.copy(ffmpeg = path.trim())) }) { Text(tr("ใช้ที่อยู่นี้", "Use this")) } },
+                )
+                Spacer(Modifier.height(6.dp))
+                if (ffmpeg != null) Text(tr("พบแล้ว: ", "Found: ") + ffmpeg, style = MaterialTheme.typography.bodySmall, color = Palette.accent)
+                else Text(tr("ไม่พบ FFmpeg ติดตั้งด้วย winget install Gyan.FFmpeg", "FFmpeg not found. Install it with winget install Gyan.FFmpeg"), style = MaterialTheme.typography.bodySmall, color = Palette.danger)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LangRow(name: String, other: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(if (selected) Palette.panel else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected, onClick)
+        Spacer(Modifier.width(6.dp))
+        Text(name, style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.width(8.dp))
+        Text(other, style = MaterialTheme.typography.bodyMedium, color = Palette.textFaint)
+    }
+}

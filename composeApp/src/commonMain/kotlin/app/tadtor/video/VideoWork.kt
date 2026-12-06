@@ -6,9 +6,15 @@ import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import app.tadtor.encodeJpeg
+import app.tadtor.readBytes
+import app.tadtor.toImageBitmap
 import app.tadtor.FrameReader
 import app.tadtor.FrameWriter
 import app.tadtor.OverlayArt
@@ -200,10 +206,7 @@ suspend fun exportVideo(
                 }
                 val pics = if (floatFrames.isEmpty()) images else images + floatFrames
                 draw.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(w.toFloat(), h.toFloat())) {
-                    drawRect(Color(doc.background.toInt()), Offset.Zero, size)
-                    doc.clips.getOrNull(current)?.takeIf { it.kind == CLIP_COLOR }?.let { drawRect(Color(it.color.toInt()), Offset.Zero, size) }
-                    last?.let { drawFitted(it, w.toFloat(), h.toFloat()) }
-                    withTransform({ scale(w.toFloat() / cw, h.toFloat() / ch, Offset.Zero) }) { drawOverlays(doc, t, pics, art) }
+                    drawFrame(doc, doc.clips.getOrNull(current), last, t, pics, art)
                 }
                 writer.write(bmp)
                 progress(.1f + .9f * n / frames)
@@ -215,9 +218,100 @@ suspend fun exportVideo(
             reader?.close()
             floatReaders.values.forEach { it.close() }
         }
-        writer.finish()
+        writer.finish()?.let { return@withContext it }
+        embedCover(doc, projectId, out, short, images)
+        null
     } finally {
         runCatching { SystemFileSystem.delete(Path(wav), mustExist = false) }
+    }
+}
+
+/** One finished frame at [t]: background, main clip [clip] showing [picture], then the overlays. Fills the whole draw area. */
+fun DrawScope.drawFrame(doc: VideoDoc, clip: VClip?, picture: ImageBitmap?, t: Double, pics: Map<String, ImageBitmap>, art: OverlayArt) {
+    val (cw, ch) = doc.canvas
+    drawRect(Color(doc.background.toInt()), Offset.Zero, size)
+    clip?.takeIf { it.kind == CLIP_COLOR }?.let { drawRect(Color(it.color.toInt()), Offset.Zero, size) }
+    picture?.let { drawFitted(it, size.width, size.height) }
+    withTransform({ scale(size.width / cw, size.height / ch, Offset.Zero) }) { drawOverlays(doc, t, pics, art) }
+}
+
+/** The finished picture at timeline second [t], [short] pixels on its short side. */
+suspend fun renderStill(doc: VideoDoc, projectId: String, t: Double, short: Int, images: Map<String, ImageBitmap>): ImageBitmap = withContext(Dispatchers.Default) {
+    val (w, h) = frameSize(doc.aspect, short)
+    val at = doc.clipAt(t)
+    val clip = at?.first
+    val video = if (clip != null && clip.kind == CLIP_VIDEO) clipFrame(projectId, clip, clip.inS + (t - at.second) * clip.speed, w, h) else null
+    val picture = if (clip != null && clip.kind == CLIP_IMAGE) images[clip.src] else video
+    val floats = doc.overlays.filter { it.kind == OV_VIDEO && t >= it.at && t < it.end }.mapNotNull { o ->
+        val (ow, oh) = o.decodeSize(max(w, h))
+        videoFrame(Store.assetPath(projectId, o.src), o.inS + t - o.at, ow, oh)?.let { o.videoKey to it }
+    }.toMap()
+    val bmp = ImageBitmap(w, h)
+    CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bmp), Size(w.toFloat(), h.toFloat())) {
+        drawFrame(doc, clip, picture, t, images + floats, OverlayArt())
+    }
+    video?.let(::releaseFrame)
+    floats.values.forEach(::releaseFrame)
+    bmp
+}
+
+/**
+ * Where the automatic cover is taken: a second into the first video or picture clip, else the first picture or
+ * video on top. Null while the project has neither, so a blank project has no cover.
+ */
+fun VideoDoc.autoCoverTime(): Double? {
+    val starts = starts()
+    val i = clips.indexOfFirst { it.kind == CLIP_VIDEO || it.kind == CLIP_IMAGE }
+    if (i >= 0) return starts[i] + min(1.0, clips[i].length / 2)
+    val o = overlays.filter { it.kind == OV_PICTURE || it.kind == OV_VIDEO }.minByOrNull { it.at } ?: return null
+    return o.at + min(.5, o.length / 2)
+}
+
+/** The cover's picture, [short] pixels on its short side: the chosen picture, the chosen frame, or the automatic one; null when there is none. */
+suspend fun renderCover(doc: VideoDoc, projectId: String, short: Int, images: Map<String, ImageBitmap>): ImageBitmap? {
+    if (doc.coverPic.isNotEmpty()) return coverPicture(doc, projectId, doc.coverPic, short)
+    val t = if (doc.coverAt >= 0) min(doc.coverAt, doc.length) else doc.autoCoverTime()
+    return if (t == null) null else renderStill(doc, projectId, t, short, images)
+}
+
+/** Picture [name] filling the frame (cut to its shape), [short] pixels on the short side. */
+suspend fun coverPicture(doc: VideoDoc, projectId: String, name: String, short: Int): ImageBitmap? = withContext(Dispatchers.Default) {
+    val img = runCatching { readBytes(Store.assetPath(projectId, name)).toImageBitmap() }.getOrNull() ?: return@withContext null
+    val (w, h) = frameSize(doc.aspect, short)
+    val s = max(w.toFloat() / img.width, h.toFloat() / img.height)
+    val sw = (w / s).toInt()
+    val sh = (h / s).toInt()
+    val bmp = ImageBitmap(w, h)
+    CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bmp), Size(w.toFloat(), h.toFloat())) {
+        drawImage(img, IntOffset((img.width - sw) / 2, (img.height - sh) / 2), IntSize(sw, sh), IntOffset.Zero, IntSize(w, h))
+    }
+    bmp
+}
+
+/** Saves the home screen's picture of a video project from its cover, or removes it while the project has none. */
+suspend fun saveCover(meta: ProjectMeta, doc: VideoDoc, images: Map<String, ImageBitmap>): ImageBitmap? {
+    val cover = renderCover(doc, meta.id, 360, images)
+    withContext(Dispatchers.IO) {
+        if (cover == null) Store.deleteThumbnail(meta.id) else Store.saveThumbnail(meta.id, encodePng(cover))
+    }
+    return cover
+}
+
+/** Puts the cover into exported video [out] as its picture, the one Explorer and phones show. Skipped quietly when that fails. */
+private suspend fun embedCover(doc: VideoDoc, projectId: String, out: String, short: Int, images: Map<String, ImageBitmap>) {
+    val cover = renderCover(doc, projectId, short, images) ?: return
+    val jpg = Store.assetPath(projectId, "export-cover.jpg")
+    val tmp = "$out.cover.mp4"
+    try {
+        Store.writeBytes(Path(jpg), encodeJpeg(cover, 90))
+        val err = runFfmpeg(listOf("-i", out, "-i", jpg, "-map", "0", "-map", "1", "-c", "copy", "-disposition:v:1", "attached_pic", "-movflags", "+faststart", tmp))
+        if (err == null) {
+            SystemFileSystem.delete(Path(out))
+            SystemFileSystem.atomicMove(Path(tmp), Path(out))
+        }
+    } finally {
+        runCatching { SystemFileSystem.delete(Path(jpg), mustExist = false) }
+        runCatching { SystemFileSystem.delete(Path(tmp), mustExist = false) }
     }
 }
 

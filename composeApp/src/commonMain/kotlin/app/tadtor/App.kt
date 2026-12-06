@@ -103,6 +103,7 @@ fun App() {
                 onRename = { p, name -> Store.rename(p, name); projects = Store.listProjects() },
                 onDelete = { Store.deleteProject(it.id); projects = Store.listProjects() },
                 onCoverTool = { screen = SCREEN_COVER },
+                onCoverSet = { projects = Store.listProjects() },
             )
         }
         if (newVideo) {

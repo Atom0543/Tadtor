@@ -16,6 +16,10 @@ import app.tadtor.video.removeKey
 import app.tadtor.video.VideoDoc
 import app.tadtor.video.eased
 import app.tadtor.video.exportVideo
+import app.tadtor.video.autoCoverTime
+import app.tadtor.video.renderCover
+import androidx.compose.ui.graphics.toAwtImage
+import javax.imageio.ImageIO
 import app.tadtor.video.stateAt
 import app.tadtor.video.ungroup
 import androidx.compose.ui.graphics.ImageBitmap
@@ -101,6 +105,15 @@ class MediaTest {
         assertEquals(1280, info.width); assertEquals(720, info.height); assertTrue(info.hasAudio)
         assertTrue(abs(info.duration - 3.0) < .15, "duration ${info.duration}")
         assertTrue(last > .95f)
+        // the cover rides along as the file's picture
+        val report = ProcessBuilder(ffmpegExe, "-hide_banner", "-i", out.path).redirectErrorStream(true).start().inputStream.readBytes().decodeToString()
+        assertTrue(report.contains("attached pic"), report)
+        // automatic cover: a moment into the first clip; a blank project has none
+        assertEquals(.5, doc.autoCoverTime()) // 1 s clip: its middle
+        assertNull(VideoDoc().autoCoverTime())
+        val cover = assertNotNull(renderCover(doc, meta.id, 360, mapOf(still to img)))
+        assertEquals(640, cover.width); assertEquals(360, cover.height)
+        ImageIO.write(cover.toAwtImage(), "png", File("build/screens/cover-auto.png").apply { parentFile.mkdirs() })
         Store.deleteProject(meta.id)
     }
 

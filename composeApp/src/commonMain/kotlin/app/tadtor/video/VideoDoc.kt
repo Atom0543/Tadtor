@@ -154,6 +154,9 @@ data class VideoDoc(
     val audio: List<AudioClip> = emptyList(),
     val background: Long = 0xFF000000,
     val library: List<MediaItem> = emptyList(),
+    /** The cover: the frame at this timeline second, or a picture of its own ([coverPic]); neither set (-1, "") picks one itself. */
+    val coverAt: Double = -1.0,
+    val coverPic: String = "",
 ) {
     /** The shelf: [library] plus what older projects only have on the timeline. */
     val shelf: List<MediaItem> get() {

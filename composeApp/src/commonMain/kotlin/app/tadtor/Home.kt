@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.tadtor.video.ProjectCoverDialog
 
 @Composable
 fun HomeScreen(
@@ -64,8 +66,10 @@ fun HomeScreen(
     onRename: (ProjectMeta, String) -> Unit,
     onDelete: (ProjectMeta) -> Unit,
     onCoverTool: () -> Unit,
+    onCoverSet: () -> Unit,
 ) {
     var renaming by remember { mutableStateOf<ProjectMeta?>(null) }
+    var covering by remember { mutableStateOf<ProjectMeta?>(null) }
     var deleting by remember { mutableStateOf<ProjectMeta?>(null) }
 
     Row(Modifier.fillMaxSize().background(Palette.ground)) {
@@ -91,12 +95,13 @@ fun HomeScreen(
                 item(span = { GridItemSpan(maxLineSpan) }) { EmptyProjects() }
             } else {
                 items(projects, key = { it.id }) { p ->
-                    ProjectCard(p, onOpen = { onOpen(p) }, onRename = { renaming = p }, onDelete = { deleting = p })
+                    ProjectCard(p, onOpen = { onOpen(p) }, onRename = { renaming = p }, onDelete = { deleting = p }, onCover = if (p.type == TYPE_VIDEO) ({ covering = p }) else null)
                 }
             }
         }
     }
 
+    covering?.let { p -> ProjectCoverDialog(p) { covering = null; onCoverSet() } }
     renaming?.let { p ->
         RenameDialog(p.name, onDismiss = { renaming = null }, onConfirm = { onRename(p, it); renaming = null })
     }
@@ -177,7 +182,7 @@ private fun SideRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label
 
 
 @Composable
-private fun ProjectCard(p: ProjectMeta, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+private fun ProjectCard(p: ProjectMeta, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit, onCover: (() -> Unit)?) {
     val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     var menu by remember { mutableStateOf(false) }
@@ -211,6 +216,13 @@ private fun ProjectCard(p: ProjectMeta, onOpen: () -> Unit, onRename: () -> Unit
                     Icon(Icons.Outlined.MoreHoriz, tr("ตัวเลือก", "Options"), tint = if (hovered || menu) Palette.text else Palette.textFaint)
                 }
                 DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Palette.raised) {
+                    if (onCover != null) {
+                        DropdownMenuItem(
+                            text = { Text(tr("ตั้งปกคลิป", "Set cover")) },
+                            leadingIcon = { Icon(Icons.Outlined.Image, null, Modifier.size(18.dp)) },
+                            onClick = { menu = false; onCover() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(tr("เปลี่ยนชื่อ", "Rename")) },
                         leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null, Modifier.size(18.dp)) },

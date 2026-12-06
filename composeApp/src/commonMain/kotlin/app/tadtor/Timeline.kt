@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
@@ -69,8 +70,12 @@ class TimelineProbe {
 /**
  * One row. Items move only between lanes of the same [kind]. A [magnetic] lane packs its items
  * end to end: dragging one reorders it instead of placing it freely. [onAdd] puts a + tile after the last item; it gets where it was clicked.
+ * [onHead] turns the row's label into a cover tile showing [head] (an empty frame when null); clicking it calls [onHead].
  */
-class TLane(val kind: Int, val label: String, val height: Dp, val items: List<TItem>, val magnetic: Boolean = false, val onAdd: ((Offset) -> Unit)? = null)
+class TLane(
+    val kind: Int, val label: String, val height: Dp, val items: List<TItem>, val magnetic: Boolean = false, val onAdd: ((Offset) -> Unit)? = null,
+    val head: ImageBitmap? = null, val onHead: (() -> Unit)? = null,
+)
 
 private const val ACT_NONE = 0
 private const val ACT_SEEK = 1
@@ -163,6 +168,7 @@ fun Timeline(
                             val end = xOf(addLane.items.maxOfOrNull { it.start + it.length } ?: 0.0)
                             if (p0.x > end + addGap && p0.x < end + addGap + addTile) { addLane.onAdd.invoke(p0); ch.consume(); continue }
                         }
+                        if (p0.x < labelW && p0.y >= rulerH) { addLane?.onHead?.let { it(); ch.consume() }; continue }
                         if (p0.x < labelW) continue
                         if (p0.y < rulerH) {
                             action = ACT_SEEK
@@ -341,7 +347,31 @@ fun Timeline(
                 }
                 clipRect(0f, max(rulerH, top), labelW, min(size.height, top + h)) {
                     drawRect(Palette.panel, Offset(0f, top), Size(labelW, h))
-                    drawText(measurer, lane.label, Offset(10f, top + h / 2 - 8f), textStyle, maxLines = 1, size = Size(labelW - 14f, 16.sp.toPx()))
+                    if (lane.onHead != null) {
+                        // the cover tile: the picture, darkened at the foot under its name
+                        val tile = Size(labelW - 12f, h - 8f)
+                        val at = Offset(6f, top + 4f)
+                        val r = CornerRadius(6f)
+                        val shape = Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(at.x, at.y, at.x + tile.width, at.y + tile.height, r)) }
+                        clipPath(shape) {
+                            drawRect(Palette.raised, at, tile)
+                            lane.head?.let { img ->
+                                val s = max(tile.width / img.width, tile.height / img.height)
+                                val sw = (tile.width / s).toInt()
+                                val sh = (tile.height / s).toInt()
+                                drawImage(
+                                    img, IntOffset((img.width - sw) / 2, (img.height - sh) / 2), IntSize(sw, sh),
+                                    IntOffset(at.x.toInt(), at.y.toInt()), IntSize(tile.width.toInt(), tile.height.toInt()),
+                                )
+                            }
+                            drawRect(Color.Black.copy(alpha = .55f), Offset(at.x, at.y + tile.height - 16.sp.toPx()), Size(tile.width, 16.sp.toPx()))
+                        }
+                        drawPath(shape, Palette.line, style = Stroke(1f))
+                        val name = measurer.measure(lane.label, textStyle.copy(color = Color.White, fontSize = 11.sp))
+                        drawText(name, topLeft = Offset(at.x + (tile.width - name.size.width) / 2, at.y + tile.height - 16.sp.toPx() + (16.sp.toPx() - name.size.height) / 2))
+                    } else {
+                        drawText(measurer, lane.label, Offset(10f, top + h / 2 - 8f), textStyle, maxLines = 1, size = Size(labelW - 14f, 16.sp.toPx()))
+                    }
                 }
             }
             drawLine(Palette.line, Offset(labelW, 0f), Offset(labelW, size.height), 1f)

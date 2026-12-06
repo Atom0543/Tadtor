@@ -227,6 +227,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var renaming by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
+    var coverOpen by remember { mutableStateOf(false) }
+    var coverImg by remember { mutableStateOf<ImageBitmap?>(null) }
     var tab by remember { mutableStateOf(TAB_MEDIA) }
     var shelfOpen by remember { mutableStateOf(true) }
     val vframes = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -934,14 +936,14 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                         marks = if (o.animated) o.keys.map { it.t }.filter { it >= 0 && it <= o.length } else emptyList(),
                     )
                 })
-            } + TLane(KIND_MAIN, tr("วิดีโอ", "Video"), 60.dp, doc.clips.mapIndexed { i, c ->
+            } + TLane(KIND_MAIN, tr("ปก", "Cover"), 60.dp, doc.clips.mapIndexed { i, c ->
                 TItem(
                     c.id, starts[i], c.length, if (c.kind == CLIP_COLOR) Color(c.color.toInt()) else Palette.video, c.name,
                     leftRoom = if (c.kind == CLIP_VIDEO) c.inS / c.speed else 0.0,
                     rightRoom = if (c.kind == CLIP_VIDEO) (c.srcLen - c.outS) / c.speed else 3600.0,
                     thumb = if (c.kind == CLIP_VIDEO) thumbs[c.src] else if (c.kind == CLIP_IMAGE) images[c.src] else null, muted = c.muted && c.hasAudio,
                 )
-            }, magnetic = true, onAdd = { addAt = it }) + (0 until aLanes).map { i ->
+            }, magnetic = true, onAdd = { addAt = it }, head = coverImg, onHead = { coverOpen = true }) + (0 until aLanes).map { i ->
                 TLane(KIND_AUDIO, tr("เสียง ${i + 1}", "Sound ${i + 1}"), 48.dp, doc.audio.filter { it.lane == i }.map { it.toItem(Palette.audio, peaks[it.src]) })
             }
             Box {
@@ -1020,6 +1022,17 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     ToolButton(Icons.Outlined.FullscreenExit, tr("ออกจากเต็มจอ (Esc)", "Leave full screen (Esc)"), ::leaveFull)
                 }
             }
+        }
+    }
+    // the cover follows the project: redrawn a moment after it stops changing, for the home screen and the tile above
+    LaunchedEffect(doc, images.size) {
+        delay(800)
+        coverImg = saveCover(meta, doc, images.toMap())
+    }
+    if (coverOpen) {
+        CoverDialog(meta, doc, images.toMap(), playhead, onClose = { coverOpen = false }) { at, pic ->
+            commit(history.current.copy(coverAt = at, coverPic = pic))
+            coverOpen = false
         }
     }
     if (renaming) RenameDialog(meta.name, onDismiss = { renaming = false }, onConfirm = { onRename(it); renaming = false })

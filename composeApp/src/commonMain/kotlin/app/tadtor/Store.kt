@@ -118,6 +118,8 @@ object Store {
 
     fun saveThumbnail(id: String, png: ByteArray) = writeBytes(Path(projectDir(id), "thumb.png"), png)
 
+    fun deleteThumbnail(id: String) = SystemFileSystem.delete(Path(projectDir(id), "thumb.png"), mustExist = false)
+
     fun readThumbnail(id: String): ByteArray? =
         thumbnail(id)?.let { p -> runCatching { SystemFileSystem.source(p).buffered().use { it.readByteArray() } }.getOrNull() }
 }

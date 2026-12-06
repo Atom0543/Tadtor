@@ -31,7 +31,7 @@ class RenderScreens {
             ProjectMeta("b", "เพลงงานแต่ง (ตัดสั้น)", TYPE_AUDIO, now, now - 7_200_000),
             ProjectMeta("c", "ปกคลิป YouTube ตอนที่ 12", TYPE_IMAGE, now, now - 90_000_000),
         )
-        renderScreen("home") { HomeScreen(projects, {}, {}, {}, { _, _ -> }, {}, {}) }
+        renderScreen("home") { HomeScreen(projects, {}, {}, {}, { _, _ -> }, {}, {}, {}) }
         renderScreen("settings") { SettingsScreen(Settings(), "C:/ffmpeg/bin/ffmpeg.exe", {}, {}) }
         renderScreen("cover-empty") { CoverTool {} }
         val cover = samplePicture(600, 600)

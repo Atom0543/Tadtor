@@ -127,6 +127,13 @@ class RenderVideo {
             scene.click(768f, 380f)
             scene.shot("video-new")
         }
+        // the cover tile at the head of the video row opens the cover picker
+        ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } }.use { scene ->
+            scene.settle(40)
+            scene.click(38f, 725f)
+            scene.settle(40)
+            scene.shot("video-cover")
+        }
         val empty = app.tadtor.video.createVideoProject("ว่าง", app.tadtor.video.ASPECT_9_16)
         ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(empty, emptyList(), {}, {}) } }.use { scene ->
             scene.settle()

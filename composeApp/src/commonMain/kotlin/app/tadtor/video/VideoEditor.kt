@@ -1039,16 +1039,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                             )
                         }
                     } else {
-                        ProjectPanel(doc, BG_ID in sel, ::commit) {
-                            scope.launch {
-                                val d = history.current
-                                val first = d.clips.firstOrNull { it.kind == CLIP_VIDEO }
-                                val info = first?.let { probeMedia(Store.assetPath(meta.id, it.src)) }
-                                if (info == null) { commit(d.reshaped(ASPECT_SOURCE, 16, 9)); return@launch }
-                                val (a, rw, rh) = shapeFor(info.width, info.height)
-                                commit(d.reshaped(a, rw, rh))
-                            }
-                        }
+                        ProjectPanel(doc, BG_ID in sel, ::commit)
                     }
                 }
             }

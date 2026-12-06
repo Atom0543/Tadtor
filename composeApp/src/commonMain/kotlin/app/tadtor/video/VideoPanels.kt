@@ -116,7 +116,7 @@ private fun DeleteButton(label: String, onClick: () -> Unit) {
  * behind the video. [onFollow] gives the project the shape of its first video.
  */
 @Composable
-fun ProjectPanel(doc: VideoDoc, background: Boolean, onDoc: (VideoDoc) -> Unit, onFollow: () -> Unit) {
+fun ProjectPanel(doc: VideoDoc, background: Boolean, onDoc: (VideoDoc) -> Unit) {
     val (fw, fh) = doc.frameSize(1080)
     Title(tr("โปรเจกต์วิดีโอ", "Video project"), tr("ยาว ${fmtTime(doc.length)} · ${doc.shapeName} · $fw×$fh", "Length ${fmtTime(doc.length)} · ${doc.shapeName} · $fw×$fh"))
     if (background) {
@@ -125,33 +125,6 @@ fun ProjectPanel(doc: VideoDoc, background: Boolean, onDoc: (VideoDoc) -> Unit, 
         }
         PanelDivider()
     }
-    PanelSection(tr("สัดส่วนภาพ", "Frame shape")) {
-        val picked = if (doc.aspect == ASPECT_SOURCE) 3 else if (doc.aspect == ASPECT_CUSTOM) 4 else doc.aspect
-        ChoiceRow("", listOf("16:9", "9:16", "1:1", tr("ตามวิดีโอ", "Like the video"), tr("กำหนดเอง", "Custom")), picked) { i ->
-            if (i == 3) onFollow()
-            else if (i == 4) {
-                // starts from the shape it has now
-                val (_, rw, rh) = shapeFor(fw, fh)
-                onDoc(doc.reshaped(ASPECT_CUSTOM, rw, rh))
-            }
-            else onDoc(doc.reshaped(i, 16, 9))
-        }
-        if (doc.aspect == ASPECT_CUSTOM) {
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                NumberField(tr("กว้าง", "W"), doc.ratioW.toFloat(), {}, { v -> onDoc(doc.reshaped(ASPECT_CUSTOM, v.toInt(), doc.ratioH)) }, Modifier.weight(1f), min = 1f, max = 10000f)
-                Gap(8)
-                Text(":", color = Palette.textDim)
-                Gap(8)
-                NumberField(tr("สูง", "H"), doc.ratioH.toFloat(), {}, { v -> onDoc(doc.reshaped(ASPECT_CUSTOM, doc.ratioW, v.toInt())) }, Modifier.weight(1f), min = 1f, max = 10000f)
-            }
-        }
-        if (doc.aspect == ASPECT_SOURCE) {
-            Spacer(Modifier.height(6.dp))
-            Text(tr("จะใช้สัดส่วนของวิดีโอแรกที่ใส่ในแถววิดีโอ", "Takes the shape of the first video put in the video row"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
-        }
-    }
-    PanelDivider()
     Text(
         tr(
             "คลิกพื้นที่ว่างบนจอเพื่อเปลี่ยนสีพื้นหลัง ลากสื่อจากแผงซ้ายไปวางบนจอหรือไทม์ไลน์ได้ ลากคลิปในแถววิดีโอเพื่อสลับลำดับ ลากขอบเพื่อตัดหัวท้าย กด S เพื่อแบ่งที่เส้นเวลา คลิกของบนจอเพื่อย้าย ย่อขยาย หมุน กด Ctrl ค้างแล้วคลิกเพื่อเลือกหลายชิ้น",

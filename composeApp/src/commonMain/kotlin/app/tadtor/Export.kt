@@ -104,6 +104,12 @@ fun ExportDialog(title: String, job: ExportJob, onStart: () -> Unit, onClose: ()
 fun FfmpegMissing(onSettings: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(Modifier.width(520.dp)) {
+            if (ON_ANDROID) {
+                Text(tr("ยังตัดต่อวิดีโอและเสียงบน Android ไม่ได้", "Video and sound editing is not on Android yet"), style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(10.dp))
+                Text(tr("รุ่นนี้แต่งรูปได้ ส่วนวิดีโอกับเสียงจะมาในรุ่นถัดไป", "This version edits pictures; video and sound come in the next one."), style = MaterialTheme.typography.bodyMedium, color = Palette.textDim)
+                return@Column
+            }
             Text(tr("ต้องมี FFmpeg ก่อน", "FFmpeg is needed"), style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(10.dp))
             Text(

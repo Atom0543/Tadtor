@@ -104,6 +104,7 @@ import app.tadtor.CUTOUT_MODEL_URL
 import app.tadtor.cutoutModelPath
 import app.tadtor.cutoutModelReady
 import app.tadtor.downloadFile
+import app.tadtor.ON_ANDROID
 import app.tadtor.removeBackground
 import app.tadtor.releaseCutout
 import app.tadtor.ExportDialog
@@ -742,7 +743,8 @@ internal fun PropertiesPanel(
         PanelSection(tr("รูป", "Picture")) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 ActionRow(Icons.Outlined.Crop, tr("ครอปรูป", "Crop")) { onCrop(id) }
-                ActionRow(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background")) { onCutout(id) }
+                // the cut-out model runs on Windows only for now
+                if (!ON_ANDROID) ActionRow(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background")) { onCutout(id) }
                 ActionRow(Icons.Outlined.ContentCopy, tr("ทำสำเนา", "Duplicate")) { onDuplicate(layer) }
                 ActionRow(Icons.Outlined.Delete, tr("ลบรูปนี้", "Delete"), Palette.danger) { onDelete(id) }
             }

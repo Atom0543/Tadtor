@@ -182,44 +182,50 @@ internal fun SettingsScreen(settings: Settings, ffmpeg: String?, onBack: () -> U
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
                     LangRow("English", "อังกฤษ", settings.lang == LANG_EN) { onChange(settings.copy(lang = LANG_EN)) }
                 }
-                Spacer(Modifier.height(32.dp))
-                Text("FFmpeg", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    tr("ใช้ตัด ต่อ และส่งออกเสียงกับวิดีโอ ปล่อยว่างไว้เพื่อให้แอปหาเอง", "Cuts, joins and exports sound and video. Leave empty to let the app find it."),
-                    style = MaterialTheme.typography.bodyMedium, color = Palette.textDim,
-                )
-                Spacer(Modifier.height(10.dp))
-                var path by remember { mutableStateOf(settings.ffmpeg) }
-                OutlinedTextField(
-                    path, { path = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("C:\\ffmpeg\\bin\\ffmpeg.exe") },
-                    trailingIcon = { TextButton(onClick = { onChange(settings.copy(ffmpeg = path.trim())) }) { Text(tr("ใช้ที่อยู่นี้", "Use this")) } },
-                )
-                Spacer(Modifier.height(6.dp))
-                if (ffmpeg != null) Text(tr("พบแล้ว: ", "Found: ") + ffmpeg, style = MaterialTheme.typography.bodySmall, color = Palette.accent)
-                else Text(tr("ไม่พบ FFmpeg ติดตั้งด้วย winget install Gyan.FFmpeg", "FFmpeg not found. Install it with winget install Gyan.FFmpeg"), style = MaterialTheme.typography.bodySmall, color = Palette.danger)
-                Spacer(Modifier.height(32.dp))
-                Text(tr("ให้ AI ช่วยตัดต่อ (MCP)", "Let AI edit (MCP)"), style = MaterialTheme.typography.titleMedium)
-                Text(
-                    tr(
-                        "ตอนแอปเปิดอยู่ AI บนเครื่องนี้ (เช่น Claude) สั่งแก้วิดีโอที่เปิดอยู่ได้ เห็นทุกขั้นบนจอ และกดย้อนกลับได้ทุกครั้ง",
-                        "While the app is open, AI on this computer (such as Claude) can edit the open video. You see every step and can undo it.",
-                    ),
-                    style = MaterialTheme.typography.bodyMedium, color = Palette.textDim,
-                )
-                Spacer(Modifier.height(10.dp))
-                CopyBlock("Claude Code", "claude mcp add --transport http tadtor " + mcpEndpoint())
-                val bridge = mcpBridge()
-                if (bridge != null) {
-                    val config = buildJsonObject {
-                        putJsonObject("mcpServers") {
-                            putJsonObject("tadtor") { put("command", bridge[0]); putJsonArray("args") { bridge.drop(1).forEach { add(it) } } }
-                        }
-                    }
-                    CopyBlock(tr("Claude Desktop (ใส่ใน claude_desktop_config.json)", "Claude Desktop (in claude_desktop_config.json)"), Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), config))
-                }
+                // FFmpeg and MCP are for the computer; the phone has neither
+                if (!ON_ANDROID) DesktopSettings(settings, ffmpeg, onChange)
             }
         }
+    }
+}
+
+@Composable
+private fun DesktopSettings(settings: Settings, ffmpeg: String?, onChange: (Settings) -> Unit) {
+    Spacer(Modifier.height(32.dp))
+    Text("FFmpeg", style = MaterialTheme.typography.titleMedium)
+    Text(
+        tr("ใช้ตัด ต่อ และส่งออกเสียงกับวิดีโอ ปล่อยว่างไว้เพื่อให้แอปหาเอง", "Cuts, joins and exports sound and video. Leave empty to let the app find it."),
+        style = MaterialTheme.typography.bodyMedium, color = Palette.textDim,
+    )
+    Spacer(Modifier.height(10.dp))
+    var path by remember { mutableStateOf(settings.ffmpeg) }
+    OutlinedTextField(
+        path, { path = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("C:\\ffmpeg\\bin\\ffmpeg.exe") },
+        trailingIcon = { TextButton(onClick = { onChange(settings.copy(ffmpeg = path.trim())) }) { Text(tr("ใช้ที่อยู่นี้", "Use this")) } },
+    )
+    Spacer(Modifier.height(6.dp))
+    if (ffmpeg != null) Text(tr("พบแล้ว: ", "Found: ") + ffmpeg, style = MaterialTheme.typography.bodySmall, color = Palette.accent)
+    else Text(tr("ไม่พบ FFmpeg ติดตั้งด้วย winget install Gyan.FFmpeg", "FFmpeg not found. Install it with winget install Gyan.FFmpeg"), style = MaterialTheme.typography.bodySmall, color = Palette.danger)
+    Spacer(Modifier.height(32.dp))
+    Text(tr("ให้ AI ช่วยตัดต่อ (MCP)", "Let AI edit (MCP)"), style = MaterialTheme.typography.titleMedium)
+    Text(
+        tr(
+            "ตอนแอปเปิดอยู่ AI บนเครื่องนี้ (เช่น Claude) สั่งแก้วิดีโอที่เปิดอยู่ได้ เห็นทุกขั้นบนจอ และกดย้อนกลับได้ทุกครั้ง",
+            "While the app is open, AI on this computer (such as Claude) can edit the open video. You see every step and can undo it.",
+        ),
+        style = MaterialTheme.typography.bodyMedium, color = Palette.textDim,
+    )
+    Spacer(Modifier.height(10.dp))
+    CopyBlock("Claude Code", "claude mcp add --transport http tadtor " + mcpEndpoint())
+    val bridge = mcpBridge()
+    if (bridge != null) {
+        val config = buildJsonObject {
+            putJsonObject("mcpServers") {
+                putJsonObject("tadtor") { put("command", bridge[0]); putJsonArray("args") { bridge.drop(1).forEach { add(it) } } }
+            }
+        }
+        CopyBlock(tr("Claude Desktop (ใส่ใน claude_desktop_config.json)", "Claude Desktop (in claude_desktop_config.json)"), Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), config))
     }
 }
 

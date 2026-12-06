@@ -2,6 +2,9 @@ package app.tadtor
 
 // Only what truly differs between Windows and Android lives behind expect/actual.
 
+/** Running on a phone or tablet rather than Windows. */
+expect val ON_ANDROID: Boolean
+
 /** Folder where Tadtor keeps settings and projects. */
 expect fun appDataDir(): String
 

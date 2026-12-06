@@ -1,0 +1,156 @@
+package app.tadtor
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.media.MediaScannerConnection
+import android.os.Environment
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.core.graphics.PathParser
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+actual val ON_ANDROID = true
+
+actual fun appDataDir(): String = Droid.context.filesDir.absolutePath
+
+/** The system file picker; the chosen files are copied into the app's cache so they have ordinary paths. */
+actual suspend fun pickFiles(title: String, extensions: List<String>, multiple: Boolean): List<String> {
+    val types = extensions.mapNotNull { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }.distinct().ifEmpty { listOf("*/*") }.toTypedArray()
+    val wait = CompletableDeferred<List<android.net.Uri>>()
+    val uris = withContext(Dispatchers.Main) {
+        Droid.picking = wait
+        val launcher = if (multiple) Droid.openMany else Droid.openOne
+        launcher?.launch(types) ?: wait.complete(emptyList())
+        wait.await()
+    }
+    Droid.picking = null
+    return withContext(Dispatchers.IO) {
+        val resolver = Droid.context.contentResolver
+        uris.mapNotNull { uri ->
+            runCatching {
+                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                } ?: "file"
+                // a folder per pick, so two files of the same name never meet
+                val dir = File(Droid.context.cacheDir, "picked/${System.nanoTime()}").apply { mkdirs() }
+                val dest = File(dir, name.replace('/', '_'))
+                resolver.openInputStream(uri)!!.use { input -> dest.outputStream().use { input.copyTo(it) } }
+                dest.absolutePath
+            }.getOrNull()
+        }
+    }
+}
+
+/** Saves into Download/Tadtor; a file already there of that name gets a number instead of being replaced. */
+actual suspend fun pickSaveFile(title: String, name: String, ext: String): String? {
+    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Tadtor")
+    dir.mkdirs()
+    val base = name.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "Tadtor" }
+    var f = File(dir, "$base.$ext")
+    var n = 2
+    while (f.exists()) { f = File(dir, "$base ($n).$ext"); n++ }
+    val path = f.absolutePath
+    // the gallery and file apps learn of it once it is written; ask again a little later for slow exports
+    scanLater(path)
+    return path
+}
+
+@OptIn(DelicateCoroutinesApi::class)
+private fun scanLater(path: String) {
+    GlobalScope.launch(Dispatchers.IO) {
+        for (wait in listOf(3_000L, 30_000L, 300_000L)) {
+            delay(wait)
+            if (File(path).exists()) MediaScannerConnection.scanFile(Droid.context, arrayOf(path), null, null)
+        }
+    }
+}
+
+actual fun squareJpeg(image: ByteArray, left: Int, top: Int, side: Int): ByteArray {
+    val src = BitmapFactory.decodeByteArray(image, 0, image.size)
+    val out = minOf(side, 1000)
+    val bmp = Bitmap.createBitmap(out, out, Bitmap.Config.ARGB_8888)
+    Canvas(bmp).drawBitmap(src, Rect(left, top, left + side, top + side), Rect(0, 0, out, out), Paint(Paint.FILTER_BITMAP_FLAG))
+    return compress(bmp, Bitmap.CompressFormat.JPEG, 90)
+}
+
+private fun compress(bmp: Bitmap, format: Bitmap.CompressFormat, quality: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    bmp.compress(format, quality, out)
+    return out.toByteArray()
+}
+
+actual fun encodePng(image: ImageBitmap): ByteArray = compress(image.asAndroidBitmap(), Bitmap.CompressFormat.PNG, 100)
+
+actual fun encodeJpeg(image: ImageBitmap, quality: Int): ByteArray {
+    val bmp = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+    val c = Canvas(bmp)
+    c.drawColor(Color.WHITE)
+    c.drawBitmap(image.asAndroidBitmap(), 0f, 0f, null)
+    return compress(bmp, Bitmap.CompressFormat.JPEG, quality)
+}
+
+actual fun imageSize(image: ByteArray): Pair<Int, Int>? {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(image, 0, image.size, o)
+    return if (o.outWidth > 0 && o.outHeight > 0) o.outWidth to o.outHeight else null
+}
+
+/** Android has no SVG drawer; the icons are each one filled path, which this draws (other shapes are left out). */
+actual fun svgToPng(svg: ByteArray, side: Int): ByteArray? = runCatching {
+    val text = svg.decodeToString()
+    val root = Regex("""<svg\b[^>]*>""").find(text)!!.value
+    fun attr(tag: String, name: String) = Regex("""\s$name\s*=\s*"([^"]*)"""").find(tag)?.groupValues?.get(1)
+    val box = attr(root, "viewBox")?.trim()?.split(Regex("""[\s,]+"""))?.map { it.toFloat() }
+        ?: listOf(0f, 0f, attr(root, "width")!!.toFloat(), attr(root, "height")!!.toFloat())
+    val s = side / maxOf(box[2], box[3])
+    val w = maxOf(1, (box[2] * s).toInt())
+    val h = maxOf(1, (box[3] * s).toInt())
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val m = Matrix().apply { setTranslate(-box[0], -box[1]); postScale(s, s) }
+    val rootFill = attr(root, "fill")
+    for (tag in Regex("""<path\b[^>]*>""").findAll(text).map { it.value }) {
+        val d = attr(tag, "d") ?: continue
+        val fill = attr(tag, "fill") ?: rootFill
+        if (fill == "none") continue
+        val path = Path(PathParser.createPathFromPathData(d))
+        if (attr(tag, "fill-rule") == "evenodd") path.fillType = Path.FillType.EVEN_ODD
+        path.transform(m)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = runCatching { Color.parseColor(fill!!) }.getOrDefault(Color.BLACK) }
+        canvas.drawPath(path, paint)
+    }
+    compress(bmp, Bitmap.CompressFormat.PNG, 100)
+}.getOrNull()
+
+/** Cutting out the subject needs the ONNX model runner, which is not on Android yet. */
+actual fun removeBackground(image: ImageBitmap, model: String): ImageBitmap? = null
+
+actual fun releaseCutout() {}
+
+actual fun releaseFrame(frame: ImageBitmap) {
+    frame.asAndroidBitmap().recycle()
+}
+
+actual fun setFullScreen(on: Boolean) {}
+
+actual fun isFullScreen() = false
+
+actual fun mcpEndpoint() = ""
+
+actual fun mcpBridge(): List<String>? = null

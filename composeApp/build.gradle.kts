@@ -24,7 +24,10 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
             implementation("org.jetbrains.kotlinx:kotlinx-io-core:0.6.0")
         }
+        // plain-Java code (files, network) shared by Windows and Android
+        val jvmCommonMain by creating { dependsOn(commonMain.get()) }
         val desktopMain by getting {
+            dependsOn(jvmCommonMain)
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
@@ -38,8 +41,10 @@ kotlin {
         val desktopTest by getting {
             dependencies { implementation(kotlin("test")) }
         }
+        androidMain.get().dependsOn(jvmCommonMain)
         androidMain.dependencies {
             implementation("androidx.activity:activity-compose:1.9.3")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
         }
     }
 }
@@ -51,8 +56,8 @@ android {
         applicationId = "app.tadtor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.2.4"
+        versionCode = 216
+        versionName = "0.2.16"
     }
 }
 
@@ -64,7 +69,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Tadtor"
-            packageVersion = "0.2.15"
+            packageVersion = "0.2.16"
             modules("java.instrument", "jdk.unsupported", "jdk.httpserver")
             windows {
                 menu = true

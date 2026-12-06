@@ -27,10 +27,15 @@ data class TextSpec(
     val strokeColor: Long = 0xFF000000,
     val bg: Long = 0x00000000,
     val align: Int = ALIGN_CENTER,
+    // above 0: lines wrap at this width (between words, Thai included) instead of running on
+    val wrap: Float = 0f,
 )
 
 /** Draws [spec] as a picture; [chars] >= 0 shows only that many characters, in the full text's frame. */
 expect fun renderText(spec: TextSpec, regular: String?, bold: String?, chars: Int): ImageBitmap
+
+/** How [spec] breaks into lines at [width] pixels: the same breaks [renderText] makes, between words (Thai too). */
+expect fun textLines(spec: TextSpec, regular: String?, bold: String?, width: Float): List<String>
 
 class FontFace(val name: String, val regular: String, val bold: String?)
 

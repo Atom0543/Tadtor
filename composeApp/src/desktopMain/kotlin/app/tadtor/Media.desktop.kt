@@ -44,10 +44,10 @@ private fun command(vararg head: String, args: List<String>): List<String> = lis
 /** Stops [p] if the calling coroutine is cancelled. */
 private suspend fun killOnCancel(p: Process) = currentCoroutineContext()[Job]?.invokeOnCompletion { if (p.isAlive) p.destroyForcibly() }
 
-actual suspend fun runFfmpeg(args: List<String>, onTime: (Double) -> Unit): String? = withContext(Dispatchers.IO) {
+actual suspend fun runFfmpeg(args: List<String>, dir: String?, onTime: (Double) -> Unit): String? = withContext(Dispatchers.IO) {
     if (ffmpegExe == null) return@withContext "ffmpeg not found"
     val log = File.createTempFile("tadtor-ffmpeg", ".log")
-    val p = ProcessBuilder(command("-y", "-progress", "pipe:1", "-nostats", args = args)).redirectError(log).start()
+    val p = ProcessBuilder(command("-y", "-progress", "pipe:1", "-nostats", args = args)).apply { if (dir != null) directory(File(dir)) }.redirectError(log).start()
     val cancel = killOnCancel(p)
     try {
         p.inputStream.bufferedReader().forEachLine { l ->

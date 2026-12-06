@@ -24,6 +24,9 @@ expect fun replaceFileSafely(path: String, bytes: ByteArray, original: ByteArray
 /** HTTP GET; null on any network error or non-200 answer. */
 expect fun httpGet(url: String): ByteArray?
 
+/** Sends sound file [path] to OpenAI's whisper-1 in [language] ("auto" lets it guess). Returns its verbose_json answer, or an error. */
+expect suspend fun postTranscription(path: String, language: String, key: String): Pair<String?, String?>
+
 /**
  * Cuts the square [left],[top],[side] (source pixels) out of an encoded image,
  * scales it so no side exceeds 1000 px, and returns it as JPEG.

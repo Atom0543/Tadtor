@@ -160,6 +160,10 @@ data class VideoDoc(
     /** The cover: the frame at this timeline second, or a picture of its own ([coverPic]); neither set (-1, "") picks one itself. */
     val coverAt: Double = -1.0,
     val coverPic: String = "",
+    val subs: List<Sub> = emptyList(),
+    val subStyle: TextSpec = DEFAULT_SUB_STYLE,
+    // where subtitles sit: their middle at this share of the height
+    val subY: Float = .86f,
 ) {
     /** The shelf: [library] plus what older projects only have on the timeline. */
     val shelf: List<MediaItem> get() {
@@ -332,6 +336,28 @@ fun DrawScope.drawOverlays(doc: VideoDoc, t: Double, images: Map<String, ImageBi
             }
         }
     }
+    drawSubs(doc, t, art)
+}
+
+/** One subtitle: [text] shown from timeline second [at] for [length] seconds. */
+@Serializable
+data class Sub(val id: String, val at: Double, val length: Double, val text: String) {
+    val end get() = at + length
+}
+
+/** Subtitle look when a project has none set: bold white with a black outline. */
+val DEFAULT_SUB_STYLE = TextSpec("", "Anuphan", 64f, bold = true, stroke = 5f)
+
+/** The subtitle showing at timeline second [t], if any. */
+fun VideoDoc.subAt(t: Double) = subs.lastOrNull { t >= it.at && t < it.end }
+
+/** Draws the subtitle showing at [t] in canvas pixels: centred across, its middle at [VideoDoc.subY] of the height, wrapped to 86% of the width. */
+fun DrawScope.drawSubs(doc: VideoDoc, t: Double, art: OverlayArt) {
+    val s = doc.subAt(t) ?: return
+    if (s.text.isBlank()) return
+    val (cw, ch) = doc.canvas
+    val img = art.text(doc.subStyle.copy(text = s.text, wrap = cw * .86f)) ?: return
+    drawImage(img, IntOffset.Zero, IntSize(img.width, img.height), IntOffset((cw / 2f - img.width / 2f).roundToInt(), (ch * doc.subY - img.height / 2f).roundToInt()), IntSize(img.width, img.height))
 }
 
 

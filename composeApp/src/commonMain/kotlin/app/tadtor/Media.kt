@@ -38,7 +38,7 @@ expect fun findFfmpeg(custom: String): String?
  * Runs ffmpeg with [args] (no program name). [onTime] gets the output seconds written so far.
  * Returns null on success, otherwise the end of ffmpeg's log. Cancelling the coroutine stops ffmpeg.
  */
-expect suspend fun runFfmpeg(args: List<String>, onTime: (Double) -> Unit = {}): String?
+expect suspend fun runFfmpeg(args: List<String>, dir: String? = null, onTime: (Double) -> Unit = {}): String?
 
 expect suspend fun probeMedia(path: String): MediaInfo?
 

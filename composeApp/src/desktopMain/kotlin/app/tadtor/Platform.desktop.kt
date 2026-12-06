@@ -186,3 +186,33 @@ actual fun removeBackground(image: androidx.compose.ui.graphics.ImageBitmap, mod
     )
     out.makeImageSnapshot().toComposeImageBitmap()
 }.getOrNull()
+
+actual suspend fun postTranscription(path: String, language: String, key: String): Pair<String?, String?> =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            val boundary = "tadtor" + System.nanoTime()
+            val c = URI("https://api.openai.com/v1/audio/transcriptions").toURL().openConnection() as HttpURLConnection
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.connectTimeout = 15000
+            c.readTimeout = 600000
+            c.setRequestProperty("Authorization", "Bearer $key")
+            c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            c.outputStream.use { out ->
+                fun field(name: String, value: String) = out.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
+                field("model", "whisper-1")
+                field("response_format", "verbose_json")
+                field("timestamp_granularities[]", "segment")
+                if (language != "auto") field("language", language)
+                out.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sound.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n".toByteArray())
+                File(path).inputStream().use { it.copyTo(out) }
+                out.write("\r\n--$boundary--\r\n".toByteArray())
+            }
+            val ok = c.responseCode == 200
+            val body = (if (ok) c.inputStream else c.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
+            c.disconnect()
+            if (ok) body to null else null to "OpenAI ${c.responseCode}: ${body.take(300)}"
+        } catch (e: Exception) {
+            null to (e.message ?: e.toString())
+        }
+    }

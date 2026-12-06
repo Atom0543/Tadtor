@@ -37,6 +37,13 @@ private fun paragraph(spec: TextSpec, text: String, face: Typeface?, paint: Pain
     return ParagraphBuilder(ps, fonts).pushStyle(style).addText(text.ifEmpty { " " }).build().layout(width)
 }
 
+actual fun textLines(spec: TextSpec, regular: String?, bold: String?, width: Float): List<String> {
+    val face = (if (spec.bold && bold != null) bold else regular)?.let { typeface(it) }
+    val p = paragraph(spec, spec.text, face, Paint(), width)
+    // line metrics count UTF-16 units, the same as Kotlin strings
+    return p.lineMetrics.map { spec.text.substring(it.startIndex.toInt().coerceIn(0, spec.text.length), it.endIndex.toInt().coerceIn(0, spec.text.length)).trim() }.filter { it.isNotEmpty() }
+}
+
 actual fun renderText(spec: TextSpec, regular: String?, bold: String?, chars: Int): ImageBitmap {
     val face = (if (spec.bold && bold != null) bold else regular)?.let { typeface(it) }
     val fakeBold = spec.bold && bold == null
@@ -46,8 +53,8 @@ actual fun renderText(spec: TextSpec, regular: String?, bold: String?, chars: In
         if (fakeBold) { mode = PaintMode.STROKE_AND_FILL; strokeWidth = spec.size * .035f; strokeJoin = PaintStrokeJoin.ROUND }
     }
     // measure with the whole text so a typewriter reveal never changes the frame
-    val probe = paragraph(spec, spec.text, face, fill, 100_000f)
-    val textW = ceil(probe.maxIntrinsicWidth) + 2f
+    val probe = paragraph(spec, spec.text, face, fill, if (spec.wrap > 0f) spec.wrap else 100_000f)
+    val textW = ceil(if (spec.wrap > 0f) probe.longestLine else probe.maxIntrinsicWidth) + 2f
     val full = paragraph(spec, spec.text, face, fill, textW)
     val textH = ceil(full.height)
     val hasBg = (spec.bg ushr 24) != 0L

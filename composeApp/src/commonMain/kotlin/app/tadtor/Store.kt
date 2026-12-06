@@ -18,7 +18,15 @@ const val LANG_TH = 0
 const val LANG_EN = 1
 
 @Serializable
-data class Settings(val lang: Int = LANG_TH, val ffmpeg: String = "")
+// stt*: how automatic subtitles listen (engine code, model index, language, the OpenAI key for the cloud engine)
+data class Settings(
+    val lang: Int = LANG_TH,
+    val ffmpeg: String = "",
+    val sttEngine: Int = 0,
+    val sttModel: Int = 0,
+    val sttLang: String = "th",
+    val openAiKey: String = "",
+)
 
 @Serializable
 data class ProjectMeta(

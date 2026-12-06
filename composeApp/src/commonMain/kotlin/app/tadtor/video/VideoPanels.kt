@@ -94,7 +94,7 @@ import app.tadtor.toImageBitmap
 import app.tadtor.tr
 
 @Composable
-private fun Title(text: String, sub: String = "") {
+internal fun Title(text: String, sub: String = "") {
     Text(text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp))
     if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(start = 16.dp))
 }

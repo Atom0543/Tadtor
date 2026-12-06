@@ -141,6 +141,18 @@ class RenderVideo {
             scene.settle(40)
             scene.shot("video-cover")
         }
+        // subtitles: their row on top of the timeline, a long Thai line wrapped on the frame, and their panel
+        val subbed = json.decodeFromString<VideoDoc>(assertNotNull(Store.readProjectFile(meta.id, VIDEO_DOC)))
+        Store.writeProjectFile(meta, VIDEO_DOC, json.encodeToString(subbed.copy(subs = listOf(
+            app.tadtor.video.Sub("s1", 0.0, 2.0, "วันนี้พวกเราจะพาทุกคนไปเที่ยวทะเลที่สวยที่สุดในประเทศไทย อากาศดีมากและน้ำทะเลใส"),
+            app.tadtor.video.Sub("s2", 2.0, 1.5, "ไปกันเลย!"),
+        ))))
+        ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } }.use { scene ->
+            scene.settle(40)
+            scene.click(150f, 592f)
+            scene.settle(20)
+            scene.shot("video-subs")
+        }
         val empty = app.tadtor.video.createVideoProject("ว่าง", app.tadtor.video.ASPECT_9_16)
         ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(empty, emptyList(), {}, {}) } }.use { scene ->
             scene.settle()

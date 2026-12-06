@@ -146,13 +146,33 @@ suspend fun transcribe(
     runCatching { SystemFileSystem.delete(result, mustExist = false) }
     onStage("listen")
     // run inside the model folder with bare names: a Windows path's ":" would end the filter option
-    val lang = if (language == "auto") "auto" else language
     val err = runFfmpeg(
-        listOf("-i", "mix.wav", "-af", "whisper=model=${sttModelPath(model).name}:language=$lang:queue=20:destination=speech.json:format=json", "-f", "null", "-"),
+        listOf("-i", "mix.wav", "-af", "silencedetect=noise=-35dB:d=0.3,ametadata=mode=print:file=silence.txt,whisper=model=${sttModelPath(model).name}:language=$language:queue=20:destination=speech.json:format=json", "-f", "null", "-"),
         dir = dir.toString(),
     ) { t -> onStage("listen ${(t / end * 100).toInt().coerceIn(0, 99)}%") }
     runCatching { SystemFileSystem.delete(wav, mustExist = false) }
     if (err != null) return emptyList<Speech>() to err
     val text = readTextOrNull(result) ?: return emptyList<Speech>() to "no result"
-    return parseWhisperJson(text) to null
+    // whisper counts quiet stretches into its lines; pull each line in to where the talking is
+    val quiet = parseSilence(readTextOrNull(Path(dir, "silence.txt")).orEmpty(), end)
+    return parseWhisperJson(text).map { it.trimmedTo(quiet) } to null
+}
+
+/** Quiet stretches (start, end) from ffmpeg's silencedetect lines; one still open at the end runs to [end]. */
+fun parseSilence(text: String, end: Double): List<Pair<Double, Double>> {
+    val out = mutableListOf<Pair<Double, Double>>()
+    var from = -1.0
+    for (l in text.lines()) {
+        if (l.startsWith("lavfi.silence_start=")) from = l.substringAfter('=').toDoubleOrNull() ?: -1.0
+        else if (l.startsWith("lavfi.silence_end=") && from >= 0) { out += from to (l.substringAfter('=').toDoubleOrNull() ?: from); from = -1.0 }
+    }
+    if (from >= 0) out += from to end
+    return out
+}
+
+/** This line with a start or end that falls in a quiet stretch moved to that stretch's edge (kept as is if too little would be left). */
+fun Speech.trimmedTo(quiet: List<Pair<Double, Double>>): Speech {
+    val s = quiet.firstOrNull { start >= it.first && start < it.second }?.second ?: start
+    val e = quiet.firstOrNull { end > it.first && end <= it.second }?.first ?: end
+    return if (e - s >= .3) copy(start = s, end = e) else this
 }

@@ -117,6 +117,10 @@ import app.tadtor.SoundPlayer
 import app.tadtor.Sticker
 import app.tadtor.Stickers
 import app.tadtor.Store
+import app.tadtor.Settings
+import app.tadtor.writeTextSafely
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import app.tadtor.TItem
 import app.tadtor.TLane
 import app.tadtor.TextSpec
@@ -168,6 +172,7 @@ import kotlin.math.roundToInt
 private const val KIND_OVERLAY = 1
 private const val KIND_MAIN = 2
 private const val KIND_AUDIO = 3
+private const val KIND_SUB = 4
 
 private const val TAB_MEDIA = 0
 private const val TAB_AUDIO = 1
@@ -176,6 +181,7 @@ private const val TAB_STICKER = 3
 
 private val textColor = Color(0xFF9B8CFF)
 private val stickerColor = Color(0xFF4FC3F7)
+private val subColor = Color(0xFFE8B04B)
 
 /** Ready-made looks for the text tab. */
 private val textPresets = listOf(
@@ -227,6 +233,10 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var renaming by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
+    // automatic subtitles: the dialog, the running job, and the listening choices kept in settings
+    var autoSubOpen by remember { mutableStateOf(false) }
+    val subJob = remember { SubJob() }
+    var settings by remember { mutableStateOf(Store.loadSettings()) }
     var coverOpen by remember { mutableStateOf(false) }
     var coverImg by remember { mutableStateOf<ImageBitmap?>(null) }
     var tab by remember { mutableStateOf(TAB_MEDIA) }
@@ -264,6 +274,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         "cutting" to t("กำลังลบพื้นหลังทีละเฟรม…", "Removing the background frame by frame…"),
         "cutFail" to t("ลบพื้นหลังวิดีโอไม่สำเร็จ", "Could not remove the video background"),
         "text" to t("ข้อความ", "Text"), "blank" to t("หน้าว่างสีพื้น", "Blank colour slide"),
+        "noSpeech" to t("ไม่พบเสียงพูดในวิดีโอนี้", "No speech found in this video"), "srt" to t("บันทึกซับไตเติล", "Save subtitles"),
+        "subLine" to t("ข้อความซับ", "Subtitle text"),
     ).mapValues { tr(it.value.first, it.value.second) }
 
     // full-screen viewing also takes the window full screen, and hands it back as it was
@@ -456,6 +468,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             live(b.copy(clips = b.clips.updateClip(id) { c ->
                 if (c.kind == CLIP_VIDEO) c.copy(inS = c.inS + dl * c.speed, outS = c.outS + dr * c.speed) else c.copy(outS = max(.1, c.outS + dr - dl))
             }), done)
+        } else if (b.subs.any { it.id == id }) {
+            live(b.copy(subs = b.subs.map { s -> if (s.id == id) s.copy(at = max(0.0, s.at + dl), length = max(.1, s.length - dl + dr)) else s }), done)
         } else if (b.overlays.any { it.id == id }) {
             live(b.copy(overlays = b.overlays.update(id) { o -> o.copy(at = o.at + dl, length = o.length - dl + dr, inS = if (o.kind == OV_VIDEO) o.inS + dl else o.inS, keys = o.keys.map { k -> k.copy(t = k.t - dl) }) }), done)
         } else {
@@ -499,8 +513,41 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     fun delete() {
         if (sel.isEmpty()) return
         val d = history.current
-        commit(d.copy(clips = d.clips.filter { it.id !in sel }, overlays = d.overlays.filter { it.id !in sel }, audio = d.audio.filter { it.id !in sel }))
+        commit(d.copy(clips = d.clips.filter { it.id !in sel }, overlays = d.overlays.filter { it.id !in sel }, audio = d.audio.filter { it.id !in sel }, subs = d.subs.filter { it.id !in sel }))
         sel = emptySet()
+    }
+    /** Listens to the project's sound with [s]'s choices and replaces the subtitles with what was said (one undo step). */
+    fun autoSub(s: Settings) {
+        if (subJob.busy) return
+        subJob.error = ""
+        subJob.stage = "mix"
+        subJob.job = scope.launch {
+            try {
+                val (speech, err) = transcribe(history.current, meta.id, s.sttEngine, s.sttLang, s.sttModel, s.openAiKey) { subJob.stage = it }
+                if (err != null) subJob.error = err
+                else if (speech.isEmpty()) subJob.error = txt.getValue("noSpeech")
+                else {
+                    subJob.stage = "cues"
+                    val cues = history.current.cuesFrom(speech)
+                    commit(history.current.copy(subs = cues))
+                    autoSubOpen = false
+                    sel = setOf(cues.first().id)
+                    seek(cues.first().at)
+                }
+            } finally {
+                subJob.stage = ""
+            }
+        }
+    }
+    /** A subtitle line typed by hand: two seconds from the playhead. */
+    fun addSub() {
+        val s = Sub(newId(), playhead, 2.0, txt.getValue("subLine"))
+        commit(history.current.copy(subs = history.current.subs + s))
+        sel = setOf(s.id)
+    }
+    fun saveSrt() = scope.launch {
+        val out = pickSaveFile(txt.getValue("srt"), meta.name, "srt") ?: return@launch
+        withContext(Dispatchers.IO) { writeTextSafely(kotlinx.io.files.Path(out), history.current.subs.toSrt()) }
     }
     fun group() {
         val d = history.current
@@ -818,6 +865,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                             Text(tr("คลิกเพื่อวางที่เส้นเวลา", "Click to place at the playhead"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
                         } else if (tab == TAB_TEXT) {
                             Button(onClick = { addText(textPresets[0]) }, modifier = Modifier.fillMaxWidth()) { Text(tr("+ เพิ่มข้อความ", "+ Add text")) }
+                            Text(tr("ซับไตเติล", "Subtitles"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
+                            OutlinedButton(onClick = { autoSubOpen = true }, modifier = Modifier.fillMaxWidth()) { Text(tr("ซับอัตโนมัติจากเสียงพูด", "Auto subtitles from speech")) }
+                            TextButton(onClick = ::addSub, modifier = Modifier.fillMaxWidth()) { Text(tr("+ พิมพ์ซับเอง", "+ Type a subtitle")) }
                             Text(tr("แบบสำเร็จรูป", "Styles"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
                             for (pair in textPresets.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 for (p in pair) {
@@ -846,7 +896,16 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 Column(Modifier.width(300.dp).fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
                     val over = doc.overlays.firstOrNull { it.id == selected }
                     val sound = doc.audio.firstOrNull { it.id == selected }
-                    if (selClip != null) {
+                    val subSel = doc.subs.firstOrNull { it.id == selected }
+                    if (subSel != null) {
+                        SubPanel(
+                            subSel, doc, art,
+                            onPreview = { history.preview(it) }, onChange = ::commit,
+                            onAddFont = { apply -> addFont(apply) },
+                            onGo = { s -> sel = setOf(s.id); seek(s.at) },
+                            onSrt = { saveSrt() }, onAuto = { autoSubOpen = true }, onDelete = ::delete,
+                        )
+                    } else if (selClip != null) {
                         ClipPanel(
                             selClip,
                             onPreview = { f -> history.preview(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
@@ -931,7 +990,12 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             val oLanes = overlayRows()
             val aLanes = (history.committed.audio.maxOfOrNull { it.lane } ?: -1) + 2
             val starts = doc.starts()
-            val lanes = (oLanes - 1 downTo 0).map { i ->
+            // subtitles get a row on top once there are any
+            val subRows = if (history.committed.subs.isNotEmpty()) 1 else 0
+            val subLane = (0 until subRows).map {
+                TLane(KIND_SUB, tr("ซับ", "Subs"), 34.dp, doc.subs.map { s -> TItem(s.id, s.at, s.length, subColor, s.text.replace('\n', ' '), leftRoom = s.at, rightRoom = 3600.0) })
+            }
+            val lanes = subLane + (oLanes - 1 downTo 0).map { i ->
                 TLane(KIND_OVERLAY, tr("ชั้น ${i + 1}", "Layer ${i + 1}"), 40.dp, doc.overlays.filter { it.lane == i }.map { o ->
                     TItem(
                         o.id, o.at, o.length, if (o.kind == OV_TEXT) textColor else if (o.kind == OV_STICKER) stickerColor else if (o.kind == OV_VIDEO) Palette.video else Palette.image,
@@ -960,15 +1024,17 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     onMove = { id, start, lane, done ->
                         val b = history.committed
                         val o = b.overlays.firstOrNull { it.id == id }
-                        if (o != null) {
+                        if (b.subs.any { it.id == id }) {
+                            live(b.copy(subs = b.subs.map { s -> if (s.id == id) s.copy(at = start) else s }), done)
+                        } else if (o != null) {
                             val dt = start - o.at
                             live(b.copy(overlays = b.overlays.map { m ->
-                                if (m.id == id) m.copy(at = start, lane = (oLanes - 1 - lane).coerceAtLeast(0))
+                                if (m.id == id) m.copy(at = start, lane = (oLanes - 1 - (lane - subRows)).coerceAtLeast(0))
                                 else if (o.gid.isNotEmpty() && m.gid == o.gid) m.copy(at = max(0.0, m.at + dt))
                                 else m
                             }), done)
                         } else {
-                            live(b.copy(audio = b.audio.update(id) { it.copy(at = start, lane = (lane - oLanes - 1).coerceAtLeast(0)) }), done)
+                            live(b.copy(audio = b.audio.update(id) { it.copy(at = start, lane = (lane - subRows - oLanes - 1).coerceAtLeast(0)) }), done)
                         }
                     },
                     onReorder = { id, index ->
@@ -1033,6 +1099,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     LaunchedEffect(doc, images.size) {
         delay(800)
         coverImg = saveCover(meta, doc, images.toMap())
+    }
+    if (autoSubOpen) {
+        AutoSubDialog(settings, subJob, doc.subs.isNotEmpty(), onSettings = { settings = it; Store.saveSettings(it) }, onStart = ::autoSub, onClose = { autoSubOpen = false })
     }
     if (coverOpen) {
         CoverDialog(meta, doc, images.toMap(), playhead, onClose = { coverOpen = false }) { at, pic ->

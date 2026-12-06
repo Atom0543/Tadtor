@@ -15,8 +15,17 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import app.tadtor.bridge.runMcpBridge
 
-fun main() = application {
+fun main(args: Array<String>) {
+    // started by an AI app as its MCP program: only pass messages to the open window
+    if ("--mcp" in args) return runMcpBridge()
+    // AI helpers (MCP) can reach the editor from this computer while the app is open
+    McpServer.start()
+    mainWindow()
+}
+
+private fun mainWindow() = application {
     // starts normal and maximizes once the window knows its screen, so it stops at the taskbar
     val state = rememberWindowState(size = DpSize(1280.dp, 800.dp), position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center))
     Window(

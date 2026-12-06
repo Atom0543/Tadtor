@@ -206,7 +206,7 @@ private fun freeLane(busy: List<Triple<Int, Double, Double>>, from: Double, to: 
 }
 
 /** The overlay with its text restyled; its size follows the new text's size. */
-private fun Overlay.restyled(spec: TextSpec, art: OverlayArt): Overlay {
+internal fun Overlay.restyled(spec: TextSpec, art: OverlayArt): Overlay {
     val old = text?.let { art.text(it) }
     val new = art.text(spec)
     if (old == null || new == null) return copy(text = spec)
@@ -746,6 +746,25 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         }
     }
 
+    // AI tools (MCP) work on this editor while it is open, through the same steps as the buttons
+    DisposableEffect(meta.id) {
+        Agent.link = EditorLink(
+            meta, doc = { history.current }, commit = ::commit, undo = ::undo, seek = ::seek, select = { sel = it },
+            import = { paths, where, at ->
+                place(bring(paths, where == PLACE_SOUND), over = where == PLACE_OVER, at = if (at >= 0) at else playhead)
+            },
+            addText = { text, at, length ->
+                val spec = textPresets[0].copy(text = text)
+                val img = art.text(spec)
+                val o = Overlay(newId(), "", text, at, length, listOf(Key(0.0, cw / 2f, ch / 2f, (img?.width ?: 100).toFloat(), (img?.height ?: 50).toFloat())), kind = OV_TEXT, text = spec)
+                addOverlay(o)
+                o.id
+            },
+            retext = { o, text -> o.restyled((o.text ?: textPresets[0]).copy(text = text), art).copy(name = text) },
+            autoSub = ::autoSub, subJob = subJob, images = { images.toMap() },
+        )
+        onDispose { if (Agent.link?.meta?.id == meta.id) Agent.link = null }
+    }
     LaunchedEffect(meta.id) {
         focus.requestFocus()
         if (startFiles.isNotEmpty() && history.current.clips.isEmpty()) place(bring(startFiles, false))

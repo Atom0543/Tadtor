@@ -64,3 +64,9 @@ expect fun setFullScreen(on: Boolean)
 
 /** Whether the window is in full screen. */
 expect fun isFullScreen(): Boolean
+
+/** Where AI helpers (MCP clients) reach the running app. */
+expect fun mcpEndpoint(): String
+
+/** The command that links a stdio-only MCP client (Claude Desktop) to the app; null when not run from an install. */
+expect fun mcpBridge(): List<String>?

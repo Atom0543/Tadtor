@@ -39,12 +39,24 @@ import app.tadtor.image.ImageEditor
 import app.tadtor.audio.AudioEditor
 import app.tadtor.video.NewVideoDialog
 import app.tadtor.video.VideoEditor
+import app.tadtor.video.Agent
 import app.tadtor.video.createVideoProject
 import app.tadtor.video.videoExts
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -66,6 +78,8 @@ fun App() {
     var startFiles by remember { mutableStateOf(emptyList<String>()) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { Fonts.install() }; Stickers.load() } }
+    // AI tools open projects the same way the home screen does
+    Agent.openProject = { m -> current = m; startFiles = emptyList(); projects = Store.listProjects(); screen = SCREEN_PROJECT }
     LaunchedEffect(settings.ffmpeg) {
         ffmpeg = withContext(Dispatchers.IO) { findFfmpeg(settings.ffmpeg) }
         ffmpegExe = ffmpeg
@@ -184,8 +198,46 @@ internal fun SettingsScreen(settings: Settings, ffmpeg: String?, onBack: () -> U
                 Spacer(Modifier.height(6.dp))
                 if (ffmpeg != null) Text(tr("พบแล้ว: ", "Found: ") + ffmpeg, style = MaterialTheme.typography.bodySmall, color = Palette.accent)
                 else Text(tr("ไม่พบ FFmpeg ติดตั้งด้วย winget install Gyan.FFmpeg", "FFmpeg not found. Install it with winget install Gyan.FFmpeg"), style = MaterialTheme.typography.bodySmall, color = Palette.danger)
+                Spacer(Modifier.height(32.dp))
+                Text(tr("ให้ AI ช่วยตัดต่อ (MCP)", "Let AI edit (MCP)"), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    tr(
+                        "ตอนแอปเปิดอยู่ AI บนเครื่องนี้ (เช่น Claude) สั่งแก้วิดีโอที่เปิดอยู่ได้ เห็นทุกขั้นบนจอ และกดย้อนกลับได้ทุกครั้ง",
+                        "While the app is open, AI on this computer (such as Claude) can edit the open video. You see every step and can undo it.",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.textDim,
+                )
+                Spacer(Modifier.height(10.dp))
+                CopyBlock("Claude Code", "claude mcp add --transport http tadtor " + mcpEndpoint())
+                val bridge = mcpBridge()
+                if (bridge != null) {
+                    val config = buildJsonObject {
+                        putJsonObject("mcpServers") {
+                            putJsonObject("tadtor") { put("command", bridge[0]); putJsonArray("args") { bridge.drop(1).forEach { add(it) } } }
+                        }
+                    }
+                    CopyBlock(tr("Claude Desktop (ใส่ใน claude_desktop_config.json)", "Claude Desktop (in claude_desktop_config.json)"), Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), config))
+                }
             }
         }
+    }
+}
+
+/** Text to paste somewhere else, with a button that copies it. */
+@Composable
+private fun CopyBlock(label: String, text: String) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(text) { mutableStateOf(false) }
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = Palette.textDim, modifier = Modifier.weight(1f))
+        TextButton(onClick = { clipboard.setText(AnnotatedString(text)); copied = true }) { Text(if (copied) tr("คัดลอกแล้ว", "Copied") else tr("คัดลอก", "Copy")) }
+    }
+    SelectionContainer {
+        Text(
+            text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Palette.panel).padding(10.dp),
+        )
     }
 }
 

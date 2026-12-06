@@ -437,6 +437,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         playhead = max(0.0, v)
         if (was) play()
     }
+    // the sound changed while playing (volume, keys, fades, mute, moves): carry on from here with the new mix
+    val mix = remember(doc) { doc.mixParts(meta.id, mutableListOf()) }
+    LaunchedEffect(mix) { if (playback.playing) { delay(120); seek(playhead) } }
 
     /** Timeline start and end of item [id], wherever it lives. */
     fun span(id: String?): Pair<Double, Double>? {
@@ -876,8 +879,10 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     } else if (sound != null) {
                         AudioClipPanel(
                             sound,
+                            playhead - sound.at,
                             { f -> history.preview(history.current.copy(audio = history.current.audio.update(sound.id, f))) },
                             { f -> commit(history.current.copy(audio = history.current.audio.update(sound.id, f))) },
+                            ::seek,
                             ::delete,
                         )
                     } else if (sel.size > 1) {

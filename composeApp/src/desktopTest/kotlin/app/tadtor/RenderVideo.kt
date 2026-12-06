@@ -68,7 +68,7 @@ class RenderVideo {
                 Overlay("t", "", "ทะเลสวยมาก", 0.0, 3.0, listOf(Key(0.0, 960f, 540f, img.width.toFloat(), img.height.toFloat()), Key(1.5, 700f, 400f, img.width.toFloat(), img.height.toFloat())), kind = OV_TEXT, text = spec),
                 Overlay("s", "", "YouTube", .5, 2.5, listOf(Key(0.0, 1650f, 900f, 220f, 220f)), lane = 1, kind = OV_STICKER, sticker = "si_youtube", tint = 0xFFFF0000),
             ),
-            audio = listOf(AudioClip("a", v, "เสียงคลิป", 0.0, 4.0, 4.0, 0.0, 0)),
+            audio = listOf(AudioClip("a", v, "เสียงคลิป", 0.0, 4.0, 4.0, 0.0, 0, vol = listOf(app.tadtor.audio.VolKey(.5, 1f), app.tadtor.audio.VolKey(3.0, .3f)))),
         )
         Store.writeProjectFile(meta, VIDEO_DOC, json.encodeToString(doc))
         ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } }.use { scene ->
@@ -91,6 +91,10 @@ class RenderVideo {
             // clicking the 1.5 s keyframe diamond takes the playhead there
             scene.click(166f, 675f)
             scene.shot("video-key-clicked")
+            // a sound with volume keys shows its volume line, and picking it lists the keys
+            scene.click(250f, 785f)
+            scene.shot("video-sound-keys")
+            scene.click(768f, 268f)
             scene.click(36f, 80f)
             scene.shot("video-after-tab")
             // the sticker on layer 2 dragged down to layer 1 must stay on layer 1 (it used to get lane -1 and vanish)

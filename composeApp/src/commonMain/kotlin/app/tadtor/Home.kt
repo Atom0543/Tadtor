@@ -75,7 +75,9 @@ fun HomeScreen(
     Row(Modifier.fillMaxSize().background(Palette.ground)) {
         Sidebar(onCreate, onCoverTool, onSettings)
         Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
-        LazyVerticalGrid(
+        // nothing yet: big buttons in the middle to start
+        if (projects.isEmpty()) Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { EmptyProjects(onCreate) }
+        else LazyVerticalGrid(
             columns = GridCells.Adaptive(230.dp),
             modifier = Modifier.weight(1f).fillMaxHeight(),
             contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 28.dp, bottom = 40.dp),
@@ -85,18 +87,12 @@ fun HomeScreen(
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(tr("โปรเจกต์ของคุณ", "Your projects"), style = MaterialTheme.typography.headlineSmall)
-                    if (projects.isNotEmpty()) {
-                        Spacer(Modifier.width(10.dp))
-                        Text("${projects.size}", style = MaterialTheme.typography.bodyMedium, color = Palette.textFaint, modifier = Modifier.padding(bottom = 4.dp))
-                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text("${projects.size}", style = MaterialTheme.typography.bodyMedium, color = Palette.textFaint, modifier = Modifier.padding(bottom = 4.dp))
                 }
             }
-            if (projects.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { EmptyProjects() }
-            } else {
-                items(projects, key = { it.id }) { p ->
-                    ProjectCard(p, onOpen = { onOpen(p) }, onRename = { renaming = p }, onDelete = { deleting = p }, onCover = if (p.type == TYPE_VIDEO) ({ covering = p }) else null)
-                }
+            items(projects, key = { it.id }) { p ->
+                ProjectCard(p, onOpen = { onOpen(p) }, onRename = { renaming = p }, onDelete = { deleting = p }, onCover = if (p.type == TYPE_VIDEO) ({ covering = p }) else null)
             }
         }
     }
@@ -240,19 +236,53 @@ private fun ProjectCard(p: ProjectMeta, onOpen: () -> Unit, onRename: () -> Unit
 }
 
 @Composable
-private fun EmptyProjects() {
+private fun EmptyProjects(onCreate: (Int) -> Unit) {
+    Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(tr("เริ่มโปรเจกต์แรก", "Start your first project"), style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            tr("เลือกว่าจะทำอะไร งานจะถูกบันทึกไว้ที่นี่ให้กลับมาแก้ต่อได้", "Pick what to make. Your work is saved here so you can come back to it."),
+            style = MaterialTheme.typography.bodyLarge, color = Palette.textDim,
+        )
+        Spacer(Modifier.height(32.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            BigCreate(TYPE_VIDEO, tr("วิดีโอ", "Video"), tr("ตัด ต่อคลิป ใส่ข้อความ เพลง", "Cut, join, text, music")) { onCreate(TYPE_VIDEO) }
+            BigCreate(TYPE_AUDIO, tr("เสียง", "Audio"), tr("ตัดเพลง ปรับเสียง แก้ชื่อเพลง", "Trim, volume, tags")) { onCreate(TYPE_AUDIO) }
+            BigCreate(TYPE_IMAGE, tr("รูปภาพ", "Image"), tr("วางรูปซ้อน ลบพื้นหลัง ครอป", "Layers, cut-out, crop")) { onCreate(TYPE_IMAGE) }
+        }
+    }
+}
+
+/** A large "new project" tile for the empty home screen. */
+@Composable
+private fun BigCreate(type: Int, title: String, desc: String, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    val c = typeColor(type)
     Column(
-        Modifier.fillMaxWidth()
-            .border(1.dp, Palette.line, RoundedCornerShape(12.dp))
-            .padding(vertical = 40.dp),
+        Modifier.width(220.dp).clip(RoundedCornerShape(16.dp))
+            .background(if (hovered) Palette.raised else Palette.panel)
+            .border(1.dp, if (hovered) c else Palette.line, RoundedCornerShape(16.dp))
+            .hoverable(source).clickable(interactionSource = source, indication = null, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(tr("ยังไม่มีโปรเจกต์", "No projects yet"), style = MaterialTheme.typography.titleSmall)
+        Box(Modifier.size(88.dp).clip(RoundedCornerShape(20.dp)).background(c.copy(alpha = .14f)), contentAlignment = Alignment.Center) {
+            TypeArt(type, Modifier.size(56.dp))
+        }
+        Spacer(Modifier.height(18.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(4.dp))
-        Text(
-            tr("เลือกวิดีโอ เสียง หรือรูปภาพทางซ้ายเพื่อเริ่มงานแรก งานจะถูกบันทึกไว้ที่นี่ให้กลับมาแก้ต่อได้", "Pick video, audio or image on the left to start. Your work is saved here so you can come back to it."),
-            style = MaterialTheme.typography.bodyMedium, color = Palette.textDim,
-        )
+        Text(desc, style = MaterialTheme.typography.bodySmall, color = Palette.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(18.dp))
+        Row(
+            Modifier.clip(RoundedCornerShape(20.dp)).background(if (hovered) c else c.copy(alpha = .18f)).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Add, null, Modifier.size(16.dp), tint = if (hovered) Palette.ground else c)
+            Spacer(Modifier.width(6.dp))
+            Text(tr("สร้างโปรเจกต์", "New project"), style = MaterialTheme.typography.labelLarge, color = if (hovered) Palette.ground else c)
+        }
     }
 }
 

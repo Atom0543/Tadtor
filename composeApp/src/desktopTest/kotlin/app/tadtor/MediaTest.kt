@@ -2,6 +2,10 @@ package app.tadtor
 
 import app.tadtor.audio.AudioClip
 import app.tadtor.audio.mixParts
+import app.tadtor.audio.addVolKey
+import app.tadtor.audio.removeVolKey
+import app.tadtor.audio.setVolumeAt
+import app.tadtor.audio.volumeAt
 import app.tadtor.image.ImageDoc
 import app.tadtor.image.Layer
 import app.tadtor.video.CLIP_IMAGE
@@ -79,6 +83,17 @@ class MediaTest {
             val info = assertNotNull(probeMedia(out.path))
             assertTrue(abs(info.duration - 3.5) < .15, "$ext ${info.duration}")
         }
+        // volume points: silent at the start, full by 2 s in, so the sound swells
+        val swell = AudioClip("3", a, "a", 0.0, 3.0, 3.0, 0.0).addVolKey(0.0).setVolumeAt(0.0, 0f).addVolKey(2.0).setVolumeAt(2.0, 1f)
+        assertEquals(.5f, swell.volumeAt(1.0), 1e-3f)
+        assertEquals(1f, swell.volumeAt(2.5), 1e-3f)
+        assertEquals(0f, swell.removeVolKey(2.0).removeVolKey(0.0).volume, 1e-3f)
+        val swellInputs = mutableListOf<String>()
+        val out = File(dir, "ไล่เสียง.wav")
+        assertNull(runFfmpeg(mixArgs(swellInputs, listOf(swell).mixParts(meta.id, swellInputs), 0.0, 3.0) + listOf(out.path)))
+        val pk = assertNotNull(audioPeaks(out.path, 50))
+        val full = assertNotNull(audioPeaks(song.path, 50)).max()
+        assertTrue(pk.slice(0..10).max() < full * .15f && pk.slice(110..140).max() > full * .6f, "swell ${pk.slice(0..10).max()} ${pk.slice(110..140).max()}")
         Store.deleteProject(meta.id)
     }
 

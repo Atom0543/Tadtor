@@ -4,7 +4,8 @@ import kotlin.math.roundToLong
 
 /**
  * One piece of sound on a timeline: source seconds [inS]..[outS] of input number [input],
- * starting at timeline second [at], played at [speed].
+ * starting at timeline second [at], played at [speed]. With [gains] (seconds into the part, volume)
+ * the volume slides between those points instead of staying at [volume].
  */
 data class MixPart(
     val input: Int,
@@ -15,6 +16,7 @@ data class MixPart(
     val fadeIn: Double = 0.0,
     val fadeOut: Double = 0.0,
     val speed: Float = 1f,
+    val gains: List<Pair<Double, Float>> = emptyList(),
 ) {
     val length get() = (outS - inS) / speed
 }
@@ -23,6 +25,21 @@ data class MixPart(
 fun sec(d: Double): String {
     val ms = (maxOf(d, 0.0) * 1000).roundToLong()
     return "${ms / 1000}.${(ms % 1000).toString().padStart(3, '0')}"
+}
+
+/** Like [sec] but keeps the sign. */
+private fun num(d: Double) = if (d < 0) "-" + sec(-d) else sec(d)
+
+/** ffmpeg expression of the volume at part time t: straight lines between the points of [g], flat before the first and after the last. */
+private fun gainExpr(g: List<Pair<Double, Float>>): String {
+    var e = num(g.last().second.toDouble())
+    for (i in g.size - 2 downTo 0) {
+        val (t0, v0) = g[i]
+        val (t1, v1) = g[i + 1]
+        val seg = if (t1 - t0 < 1e-3) num(v1.toDouble()) else "${num(v0.toDouble())}+(${num((v1 - v0).toDouble())})*(t-(${num(t0)}))/${num(t1 - t0)}"
+        e = "if(lt(t,${num(t1)}),$seg,$e)"
+    }
+    return "if(lt(t,${num(g[0].first)}),${num(g[0].second.toDouble())},$e)"
 }
 
 /** atempo takes 0.5..2 per step, so bigger changes are chained. */
@@ -46,7 +63,8 @@ fun mixArgs(inputs: List<String>, parts: List<MixPart>, from: Double, to: Double
         val len = p.length
         g.append("[${p.input}:a]atrim=start=${sec(p.inS)}:end=${sec(p.outS)},asetpts=PTS-STARTPTS,")
         g.append(tempo(p.speed))
-        g.append("aresample=44100,aformat=channel_layouts=stereo,volume=${sec(p.volume.toDouble())},")
+        g.append("aresample=44100,aformat=channel_layouts=stereo,")
+        g.append(if (p.gains.isEmpty()) "volume=${sec(p.volume.toDouble())}," else "volume='${gainExpr(p.gains)}':eval=frame,")
         if (p.fadeIn > 0) g.append("afade=t=in:st=0:d=${sec(p.fadeIn)},")
         if (p.fadeOut > 0) g.append("afade=t=out:st=${sec(maxOf(0.0, len - p.fadeOut))}:d=${sec(p.fadeOut)},")
         val ms = (p.at * 1000).roundToLong()

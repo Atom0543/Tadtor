@@ -1,5 +1,14 @@
 package app.tadtor.audio
 
+import kotlin.math.roundToInt
+import app.tadtor.KeyColor
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -174,6 +183,9 @@ fun AudioEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Uni
         playhead = t
         if (was) play()
     }
+    // the sound changed while playing (volume, keys, fades, mute, moves): carry on from here with the new mix
+    val mix = remember(doc) { doc.clips.mixParts(meta.id, mutableListOf()) }
+    LaunchedEffect(mix) { if (playback.playing) { delay(120); seek(playhead) } }
     fun split() {
         val (list, right) = history.current.clips.splitAt(playhead, selected) ?: return
         commit(history.current.copy(clips = list))
@@ -279,7 +291,7 @@ fun AudioEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Uni
             Column(Modifier.width(280.dp).fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
                 val clip = doc.clips.firstOrNull { it.id == selected }
                 if (clip != null) {
-                    AudioClipPanel(clip, { f -> preview(clip.id, f) }, { f -> change(clip.id, f) }, ::delete)
+                    AudioClipPanel(clip, playhead - clip.at, { f -> preview(clip.id, f) }, { f -> change(clip.id, f) }, ::seek, ::delete)
                 } else {
                     Text(tr("แท็กของไฟล์", "File tags"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, top = 14.dp))
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -347,9 +359,22 @@ fun Transport(
     }
 }
 
-/** Settings of one sound clip: where it starts, how loud, fades, mute. */
+/**
+ * Settings of one sound clip: where it starts, how loud (also as volume points that slide up or down), fades, mute.
+ * [t] is the playhead in seconds from the clip's start; [onSeek] moves the playhead to a timeline second.
+ */
 @Composable
-fun AudioClipPanel(clip: AudioClip, onPreview: ((AudioClip) -> AudioClip) -> Unit, onChange: ((AudioClip) -> AudioClip) -> Unit, onDelete: () -> Unit) {
+fun AudioClipPanel(
+    clip: AudioClip,
+    t: Double,
+    onPreview: ((AudioClip) -> AudioClip) -> Unit,
+    onChange: ((AudioClip) -> AudioClip) -> Unit,
+    onSeek: (Double) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val inside = t >= 0 && t <= clip.length
+    val rt = t.coerceIn(0.0, clip.length)
+    val at = clip.volKeyAt(rt)
     Text(clip.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp))
     Text(tr("ยาว ${fmtTime(clip.length)}", "Length ${fmtTime(clip.length)}"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(start = 16.dp))
     PanelSection(tr("เริ่มที่", "Starts at")) {
@@ -357,13 +382,52 @@ fun AudioClipPanel(clip: AudioClip, onPreview: ((AudioClip) -> AudioClip) -> Uni
     }
     PanelSection(tr("ความดัง", "Volume")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            NumberField(tr("ดัง", "Vol"), clip.volume * 100f, { v -> onPreview { it.copy(volume = v / 100f) } }, { v -> onChange { it.copy(volume = v / 100f) } }, Modifier.weight(1f), suffix = "%", min = 0f, max = 400f)
+            // with points, only the point under the playhead can be set; between points the level just shows
+            if (clip.vol.isEmpty() || at >= 0) {
+                NumberField(
+                    tr("ดัง", "Vol"), clip.volumeAt(rt) * 100f, { v -> onPreview { it.setVolumeAt(rt, v / 100f) } }, { v -> onChange { it.setVolumeAt(rt, v / 100f) } },
+                    Modifier.weight(1f), suffix = "%", min = 0f, max = 400f,
+                )
+            } else {
+                Text(
+                    tr("ตรงนี้ดัง ${(clip.volumeAt(rt) * 100).roundToInt()}%", "Here: ${(clip.volumeAt(rt) * 100).roundToInt()}%"),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.textDim, modifier = Modifier.weight(1f),
+                )
+            }
             Gap(8)
             ToolButton(
                 if (clip.muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                 if (clip.muted) tr("เปิดเสียง", "Unmute") else tr("ปิดเสียง", "Mute"),
                 { onChange { it.copy(muted = !it.muted) } }, selected = clip.muted,
             )
+        }
+    }
+    PanelSection(tr("คีย์เสียง (ค่อยๆ ดัง/เบา)", "Volume keys (slide up/down)")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ToolButton(Icons.Outlined.ChevronLeft, tr("คีย์ก่อนหน้า", "Previous key"), { clip.vol.lastOrNull { clip.volT(it) < rt - 1e-3 }?.let { onSeek(clip.at + clip.volT(it)) } })
+            ToolButton(Icons.Outlined.AddCircleOutline, tr("เพิ่มคีย์เสียงที่เส้นเวลา", "Add volume key at playhead"), { onChange { it.addVolKey(rt) } }, enabled = inside && at < 0)
+            ToolButton(Icons.Outlined.RemoveCircleOutline, tr("ลบคีย์นี้", "Remove this key"), { onChange { it.removeVolKey(rt) } }, enabled = at >= 0)
+            ToolButton(Icons.Outlined.ChevronRight, tr("คีย์ถัดไป", "Next key"), { clip.vol.firstOrNull { clip.volT(it) > rt + 1e-3 }?.let { onSeek(clip.at + clip.volT(it)) } })
+        }
+        Text(
+            if (clip.vol.isEmpty()) tr("วางเส้นเวลาตรงที่จะเริ่มเปลี่ยน กด + แล้วเลื่อนไปอีกจุด กด + แล้วตั้งความดัง เสียงจะค่อยๆ ไล่ระหว่างสองจุด", "Put the playhead where the change starts, press +, move on, press + and set the volume there: it slides between the two.")
+            else if (at >= 0) tr("อยู่ที่คีย์ ${at + 1} จาก ${clip.vol.size} · ตั้งความดังด้านบนได้เลย", "On key ${at + 1} of ${clip.vol.size} · set its volume above")
+            else tr("ระหว่างคีย์ · กด + เพื่อเพิ่มคีย์ตรงนี้", "Between keys · press + to add one here"),
+            style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(top = 4.dp),
+        )
+        clip.vol.forEachIndexed { i, k ->
+            val on = i == at
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (on) Palette.accent.copy(alpha = .16f) else Palette.ground.copy(alpha = 0f))
+                    .clickable { onSeek(clip.at + clip.volT(k)) }.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("◆", color = if (on) Palette.accent else KeyColor, style = MaterialTheme.typography.bodySmall)
+                Gap(6)
+                Text(tr("คีย์ ${i + 1}", "Key ${i + 1}"), style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(44.dp))
+                Text(fmtTime(clip.at + clip.volT(k)), style = MaterialTheme.typography.bodySmall, color = Palette.textDim, modifier = Modifier.width(52.dp))
+                Text("${(k.v * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+            }
         }
     }
     PanelSection(tr("เฟด", "Fades")) {

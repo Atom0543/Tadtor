@@ -44,6 +44,7 @@ import kotlin.math.roundToInt
  * A block on a timeline lane, in timeline seconds. [leftRoom]/[rightRoom] say how far each edge may be
  * pulled outwards (the rest of the source). [peaks] draw a waveform: [peaksPerSec] values per source
  * second, [peaksFrom] the source second at the block's start. [marks] are keyframe times from the start.
+ * [gain] (seconds from the start, volume 0..2) draws a volume line across the block.
  */
 class TItem(
     val id: String,
@@ -60,6 +61,7 @@ class TItem(
     val thumb: ImageBitmap? = null,
     val muted: Boolean = false,
     val marks: List<Double> = emptyList(),
+    val gain: List<Pair<Double, Float>> = emptyList(),
 )
 
 /** Turns a point on the timeline (its own coordinates) into a second and a row index, for dropping things on it; null off the rows. */
@@ -134,6 +136,8 @@ fun Timeline(
         fun xOf(t: Double) = labelW + (t * pps).toFloat() - scrollX
         // a key at either end is pulled in past the trim grip so it is never cut off or in the way
         fun keyX(bx: Float, w: Float, m: Double) = (bx + (m * pps).toFloat()).let { if (w > (grip + keyR) * 2) it.coerceIn(bx + grip + keyR, bx + w - grip - keyR) else it }
+        // a key sits mid-block, or on the volume line of a sound ([y]/[ih] the block's inner top and height)
+        fun keyY(y: Float, ih: Float, item: TItem, m: Double) = item.gain.firstOrNull { abs(it.first - m) < 1e-6 }?.let { y + ih - (it.second / 2f).coerceIn(0f, 1f) * ih } ?: (y + ih / 2)
         fun tOf(x: Float) = max(0.0, ((x - labelW + scrollX) / pps).toDouble())
         fun laneTop(i: Int) = rulerH - scrollY + laneHsNow.take(i).sum()
         fun laneAt(y: Float): Int {
@@ -178,8 +182,8 @@ fun Timeline(
                         if (p0.x < labelW) continue
                         // a keyframe: pick its block and go to it, so the panel edits that key
                         val keyLane = laneAt(p0.y)
-                        val keyHit = lanesNow.getOrNull(keyLane)?.takeIf { abs(p0.y - (laneTop(keyLane) + laneHsNow[keyLane] / 2)) <= keyR + 3f }?.items
-                            ?.firstNotNullOfOrNull { item -> item.marks.firstOrNull { m -> abs(keyX(xOf(item.start), (item.length * pps).toFloat(), m) - p0.x) <= keyR }?.let { item to it } }
+                        val keyHit = lanesNow.getOrNull(keyLane)?.items
+                            ?.firstNotNullOfOrNull { item -> item.marks.firstOrNull { m -> abs(keyX(xOf(item.start), (item.length * pps).toFloat(), m) - p0.x) <= keyR && abs(keyY(laneTop(keyLane) + 3f, laneHsNow[keyLane] - 6f, item, m) - p0.y) <= keyR + 2f }?.let { item to it } }
                         if (keyHit != null) { onSelect(keyHit.first.id, additive); onSeek(keyHit.first.start + keyHit.second); ch.consume(); continue }
                         if (p0.y < rulerH) {
                             action = ACT_SEEK
@@ -332,6 +336,16 @@ fun Timeline(
                                 TextStyle(color = Color.White, fontSize = 11.sp), overflow = TextOverflow.Ellipsis, maxLines = 1,
                                 size = Size(max(1f, w - 12f), 16.sp.toPx()),
                             )
+                            // volume line: 100% across the middle, 200% at the top, silence at the bottom
+                            if (it.gain.isNotEmpty()) {
+                                fun gy(v: Float) = y + ih - (v / 2f).coerceIn(0f, 1f) * ih // same as [keyY]
+                                val line = Path().apply {
+                                    moveTo(bx, gy(it.gain.first().second))
+                                    for ((t, v) in it.gain) lineTo(keyX(bx, w, t), gy(v))
+                                    lineTo(bx + w, gy(it.gain.last().second))
+                                }
+                                drawPath(line, KeyColor, style = Stroke(2f))
+                            }
                         }
                         if (sel) {
                             drawRoundRect(Color.White, Offset(bx, y), Size(w, ih), CornerRadius(6f), style = Stroke(2f))
@@ -344,7 +358,7 @@ fun Timeline(
                         // keyframes on top of everything, the one under the playhead lit up
                         for (m in it.marks) {
                             val mx = keyX(bx, w, m)
-                            val my = y + ih / 2
+                            val my = keyY(y, ih, it, m)
                             val on = abs(it.start + m - playhead) < 1 / 60.0
                             val d = Path().apply { moveTo(mx, my - keyR); lineTo(mx + keyR, my); lineTo(mx, my + keyR); lineTo(mx - keyR, my); close() }
                             drawPath(d, if (on) Palette.accent else KeyColor)

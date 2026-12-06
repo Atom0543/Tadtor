@@ -91,7 +91,7 @@ fun fmtTime(t: Double): String {
 }
 
 /** Keyframe diamonds on the timeline (the one under the playhead takes the accent colour). */
-private val KeyColor = Color(0xFFFFD45E)
+val KeyColor = Color(0xFFFFD45E)
 
 private val steps = doubleArrayOf(.1, .2, .5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0)
 

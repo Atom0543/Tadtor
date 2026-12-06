@@ -128,7 +128,12 @@ class MediaTest {
         assertEquals(80f, still.edit(1.0) { it.copy(x = 80f) }.stateAt(0.0).x, 1e-3f)
         val keyed = still.addKey(0.0)
         assertTrue(keyed.animated)
-        val moved = keyed.edit(1.0) { it.copy(x = 80f) }
+        // dragging between keys only shows the change there; + keeps it as a key
+        val dragged = keyed.edit(1.0) { it.copy(x = 80f) }
+        assertEquals(1, dragged.keys.size)
+        assertEquals(80f, dragged.stateAt(1.0).x, 1e-3f)
+        assertEquals(0f, dragged.stateAt(.5).x, 1e-3f)
+        val moved = dragged.addKey(1.0)
         assertEquals(2, moved.keys.size)
         assertEquals(40f, moved.stateAt(.5).x, 1e-3f)
         assertTrue(!keyed.removeKey(0.0).animated)

@@ -79,7 +79,10 @@ import androidx.compose.ui.window.Dialog
 import app.tadtor.ChoiceRow
 import app.tadtor.Gap
 import app.tadtor.NumberField
+import app.tadtor.KeyColor
 import app.tadtor.Palette
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import app.tadtor.PanelDivider
 import app.tadtor.PanelSection
 import app.tadtor.ProjectMeta
@@ -278,17 +281,40 @@ fun OverlayPanel(
         val at = o.keyAt(rt)
         Row(verticalAlignment = Alignment.CenterVertically) {
             ToolButton(Icons.Outlined.ChevronLeft, tr("คีย์ก่อนหน้า", "Previous key"), { o.keys.lastOrNull { it.t < rt - 1e-3 }?.let { onSeek(o.at + it.t) } })
-            ToolButton(Icons.Outlined.AddCircleOutline, tr("เพิ่มคีย์ที่เส้นเวลา", "Add key at playhead"), { onChange(o.addKey(rt)) }, enabled = inside && (!o.animated || at < 0))
+            // a change made between keys waits here until it is kept as a key
+            val waiting = o.animated && at < 0 && o.draft != null && abs(o.draft.t - rt) < 1 / 120.0
+            ToolButton(Icons.Outlined.AddCircleOutline, tr("เพิ่มคีย์ที่เส้นเวลา", "Add key at playhead"), { onChange(o.addKey(rt)) }, enabled = inside && (!o.animated || at < 0), selected = waiting)
             ToolButton(Icons.Outlined.RemoveCircleOutline, tr("ลบคีย์นี้", "Remove this key"), { onChange(o.removeKey(rt)) }, enabled = at >= 0 && o.animated)
             ToolButton(Icons.Outlined.ChevronRight, tr("คีย์ถัดไป", "Next key"), { o.keys.firstOrNull { it.t > rt + 1e-3 }?.let { onSeek(o.at + it.t) } })
             Gap(8)
             Text(
-                if (!o.animated) tr("ภาพนิ่ง (เพิ่มคีย์เพื่อให้เคลื่อนไหว)", "Still (add a key to animate)")
-                else if (o.keys.size == 1) tr("1 คีย์ · เลื่อนเวลาแล้วลากรูปเพื่อเพิ่มคีย์", "1 key · move the playhead, then drag to add one")
-                else if (at >= 0) tr("คีย์ ${at + 1} จาก ${o.keys.size}", "Key ${at + 1} of ${o.keys.size}")
-                else tr("${o.keys.size} คีย์ · แก้ค่าแล้วจะเพิ่มคีย์ให้", "${o.keys.size} keys · editing adds one"),
-                style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
+                if (!o.animated) tr("ภาพนิ่ง · กด + เพื่อเริ่มทำคีย์เฟรม", "Still · press + to start keyframes")
+                else if (waiting) tr("ยังไม่บันทึก · กด + เพื่อเก็บตำแหน่งนี้เป็นคีย์", "Not kept yet · press + to keep this as a key")
+                else if (at >= 0) tr("อยู่ที่คีย์ ${at + 1} จาก ${o.keys.size} · ลากรูปเพื่อแก้คีย์นี้", "On key ${at + 1} of ${o.keys.size} · drag to change it")
+                else tr("ระหว่างคีย์ · ลากรูปแล้วกด + เพื่อเพิ่มคีย์", "Between keys · drag, then press + to add a key"),
+                style = MaterialTheme.typography.bodySmall, color = if (waiting) Palette.accent else Palette.textFaint,
             )
+        }
+        // every key: when it is and what it holds; click one to go there
+        if (o.animated) {
+            Gap(6)
+            o.keys.forEachIndexed { i, key ->
+                val on = i == at
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (on) Palette.accent.copy(alpha = .16f) else Palette.ground.copy(alpha = 0f))
+                        .clickable { onSeek(o.at + key.t) }.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("◆", color = if (on) Palette.accent else KeyColor, style = MaterialTheme.typography.bodySmall)
+                    Gap(6)
+                    Text(tr("คีย์ ${i + 1}", "Key ${i + 1}"), style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(44.dp))
+                    Text(fmtTime(o.at + key.t), style = MaterialTheme.typography.bodySmall, color = Palette.textDim, modifier = Modifier.width(52.dp))
+                    Text(
+                        "X ${key.x.roundToInt()}  Y ${key.y.roundToInt()}  ${tr("กว้าง", "W")} ${key.w.roundToInt()}" + (if (key.rotation != 0f) "  ${key.rotation.roundToInt()}°" else ""),
+                        style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
     PanelSection(tr("ตำแหน่ง", "Position")) {

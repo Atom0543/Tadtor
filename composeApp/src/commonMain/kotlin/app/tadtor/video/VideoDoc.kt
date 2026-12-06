@@ -12,6 +12,7 @@ import app.tadtor.OverlayArt
 import app.tadtor.TextSpec
 import app.tadtor.image.ImageDoc
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -127,6 +128,8 @@ data class Overlay(
     val srcLen: Double = 0.0,
     val hasAudio: Boolean = false,
     val keyed: Boolean = false,
+    // a change made between keys, shown at its own moment but not kept until a key is added there
+    @Transient val draft: Key? = null,
 ) {
     val end get() = at + length
     /** Keyframed: the user placed keys, so edits make keys instead of changing the whole overlay. */
@@ -219,6 +222,7 @@ private fun lerp(a: Float, b: Float, f: Float) = a + (b - a) * f
 
 /** The overlay's state at [t] seconds from its start. */
 fun Overlay.stateAt(t: Double): Key {
+    if (draft != null && abs(draft.t - t) < 1 / 120.0) return draft.copy(t = t)
     val first = keys.first()
     if (keys.size == 1 || t <= first.t) return first.copy(t = t)
     val last = keys.last()
@@ -237,21 +241,21 @@ fun Overlay.stateAt(t: Double): Key {
 fun Overlay.keyAt(t: Double) = keys.indexOfFirst { abs(it.t - t) < 1 / 120.0 }
 
 /**
- * Applies [f] at [t]. A still overlay changes as a whole; an animated one changes the key at [t],
- * or gets a new key there.
+ * Applies [f] at [t]. A still overlay changes as a whole; an animated one changes the key at [t].
+ * Between keys nothing is recorded: the change waits as a [Overlay.draft] until a key is added there.
  */
 fun Overlay.edit(t: Double, f: (Key) -> Key): Overlay {
     if (!animated) return copy(keys = listOf(f(keys[0])))
     val i = keyAt(t)
     if (i >= 0) return copy(keys = keys.mapIndexed { j, k -> if (j == i) f(k) else k })
-    return copy(keys = (keys + f(stateAt(t))).sortedBy { it.t })
+    return copy(draft = f(stateAt(t)).copy(t = t))
 }
 
-/** Adds a key at [t] holding the current state; on a still overlay this first key starts the animation. */
+/** Adds a key at [t] holding the current state (with any waiting change); on a still overlay this first key starts the animation. */
 fun Overlay.addKey(t: Double): Overlay =
-    if (!animated) copy(keyed = true, keys = listOf(keys[0].copy(t = t)))
+    if (!animated) copy(keyed = true, keys = listOf(keys[0].copy(t = t)), draft = null)
     else if (keyAt(t) >= 0) this
-    else copy(keys = (keys + stateAt(t)).sortedBy { it.t })
+    else copy(keys = (keys + stateAt(t)).sortedBy { it.t }, draft = null)
 
 /** Removes the key at [t]; removing the only key makes the overlay still again. */
 fun Overlay.removeKey(t: Double): Overlay {

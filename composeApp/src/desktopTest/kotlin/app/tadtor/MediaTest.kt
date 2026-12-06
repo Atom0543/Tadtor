@@ -10,6 +10,9 @@ import app.tadtor.video.EASE_IN_OUT
 import app.tadtor.video.Key
 import app.tadtor.video.Overlay
 import app.tadtor.video.VClip
+import app.tadtor.video.addKey
+import app.tadtor.video.edit
+import app.tadtor.video.removeKey
 import app.tadtor.video.VideoDoc
 import app.tadtor.video.eased
 import app.tadtor.video.exportVideo
@@ -107,6 +110,15 @@ class MediaTest {
         assertEquals(.5f, eased(Key(0.0, 0f, 0f, 1f, 1f, ease = EASE_IN_OUT), .5f), 1e-3f)
         val o = Overlay("o", "x", "x", 0.0, 2.0, listOf(Key(0.0, 0f, 0f, 10f, 10f), Key(2.0, 100f, 0f, 10f, 10f)))
         assertEquals(50f, o.stateAt(1.0).x, 1e-3f)
+        // still picture: a key at 0, then moving it at 1s records a second key, so it travels
+        val still = Overlay("s", "x", "x", 0.0, 2.0, listOf(Key(0.0, 0f, 0f, 10f, 10f)))
+        assertEquals(80f, still.edit(1.0) { it.copy(x = 80f) }.stateAt(0.0).x, 1e-3f)
+        val keyed = still.addKey(0.0)
+        assertTrue(keyed.animated)
+        val moved = keyed.edit(1.0) { it.copy(x = 80f) }
+        assertEquals(2, moved.keys.size)
+        assertEquals(40f, moved.stateAt(.5).x, 1e-3f)
+        assertTrue(!keyed.removeKey(0.0).animated)
         // a group 200x100 drawn 400x200 at (500,500), turned 90°: a layer centred at (50,50) lands at (500,400)
         val meta = Store.createProject(TYPE_VIDEO, "group")
         val g = ImageDoc(200, 100, 0, listOf(Layer("l", "l", "pic", 50f, 50f, 100f, 100f, rotation = 10f)))

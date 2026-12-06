@@ -278,12 +278,13 @@ fun OverlayPanel(
         val at = o.keyAt(rt)
         Row(verticalAlignment = Alignment.CenterVertically) {
             ToolButton(Icons.Outlined.ChevronLeft, tr("คีย์ก่อนหน้า", "Previous key"), { o.keys.lastOrNull { it.t < rt - 1e-3 }?.let { onSeek(o.at + it.t) } })
-            ToolButton(Icons.Outlined.AddCircleOutline, tr("เพิ่มคีย์ที่เส้นเวลา", "Add key at playhead"), { onChange(o.addKey(rt)) }, enabled = inside && at < 0)
-            ToolButton(Icons.Outlined.RemoveCircleOutline, tr("ลบคีย์นี้", "Remove this key"), { onChange(o.removeKey(rt)) }, enabled = at >= 0 && o.keys.size > 1)
+            ToolButton(Icons.Outlined.AddCircleOutline, tr("เพิ่มคีย์ที่เส้นเวลา", "Add key at playhead"), { onChange(o.addKey(rt)) }, enabled = inside && (!o.animated || at < 0))
+            ToolButton(Icons.Outlined.RemoveCircleOutline, tr("ลบคีย์นี้", "Remove this key"), { onChange(o.removeKey(rt)) }, enabled = at >= 0 && o.animated)
             ToolButton(Icons.Outlined.ChevronRight, tr("คีย์ถัดไป", "Next key"), { o.keys.firstOrNull { it.t > rt + 1e-3 }?.let { onSeek(o.at + it.t) } })
             Gap(8)
             Text(
-                if (o.keys.size == 1) tr("ภาพนิ่ง (เพิ่มคีย์เพื่อให้เคลื่อนไหว)", "Still (add a key to animate)")
+                if (!o.animated) tr("ภาพนิ่ง (เพิ่มคีย์เพื่อให้เคลื่อนไหว)", "Still (add a key to animate)")
+                else if (o.keys.size == 1) tr("1 คีย์ · เลื่อนเวลาแล้วลากรูปเพื่อเพิ่มคีย์", "1 key · move the playhead, then drag to add one")
                 else if (at >= 0) tr("คีย์ ${at + 1} จาก ${o.keys.size}", "Key ${at + 1} of ${o.keys.size}")
                 else tr("${o.keys.size} คีย์ · แก้ค่าแล้วจะเพิ่มคีย์ให้", "${o.keys.size} keys · editing adds one"),
                 style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,

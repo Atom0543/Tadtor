@@ -59,10 +59,12 @@ android {
 compose.desktop {
     application {
         mainClass = "app.tadtor.MainKt"
+        // hand unused memory back to Windows: a GC every 10 s while idle, and a heap that shrinks after it
+        jvmArgs += listOf("-XX:+UseG1GC", "-XX:G1PeriodicGCInterval=10000", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=30")
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Tadtor"
-            packageVersion = "0.2.4"
+            packageVersion = "0.2.7"
             modules("java.instrument", "jdk.unsupported")
             windows {
                 menu = true

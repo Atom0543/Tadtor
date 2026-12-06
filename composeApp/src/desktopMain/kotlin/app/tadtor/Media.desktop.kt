@@ -107,9 +107,10 @@ actual class FrameReader actual constructor(path: String, start: Double, length:
         ),
     ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
     private val input = p?.let { DataInputStream(it.inputStream.buffered(1 shl 20)) }
+    // one buffer for every frame: Skia copies it into the bitmap's own memory
+    private val bytes = ByteArray(width * height * 4)
 
     actual fun next(): ImageBitmap? {
-        val bytes = ByteArray(width * height * 4)
         try {
             input?.readFully(bytes) ?: return null
         } catch (e: EOFException) {

@@ -140,6 +140,15 @@ actual suspend fun downloadFile(url: String, dest: String, onProgress: (Float) -
 
 private var cutoutSession: Pair<String, ai.onnxruntime.OrtSession>? = null
 
+actual fun releaseCutout() {
+    cutoutSession?.second?.close()
+    cutoutSession = null
+}
+
+actual fun releaseFrame(frame: androidx.compose.ui.graphics.ImageBitmap) {
+    frame.asSkiaBitmap().close()
+}
+
 actual fun removeBackground(image: androidx.compose.ui.graphics.ImageBitmap, model: String): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
     val env = ai.onnxruntime.OrtEnvironment.getEnvironment()
     val session = cutoutSession?.takeIf { it.first == model }?.second

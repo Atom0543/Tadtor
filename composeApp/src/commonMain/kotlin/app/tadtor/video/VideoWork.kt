@@ -16,6 +16,8 @@ import app.tadtor.TYPE_VIDEO
 import app.tadtor.deleteRecursively
 import app.tadtor.probeMedia
 import app.tadtor.removeBackground
+import app.tadtor.releaseCutout
+import app.tadtor.releaseFrame
 import app.tadtor.videoFrame
 import kotlinx.serialization.encodeToString
 import app.tadtor.MixPart
@@ -124,7 +126,7 @@ fun ungroup(o: Overlay, projectId: String, images: MutableMap<String, ImageBitma
                 flipH = k.flipH != l.flipH, flipV = k.flipV != l.flipV,
             )
         }
-        Overlay(newId(), name, l.name, o.at, o.length, keys, lane = o.lane + i, lockRatio = o.lockRatio)
+        Overlay(newId(), name, l.name, o.at, o.length, keys, lane = o.lane + i, lockRatio = o.lockRatio, keyed = o.keyed)
     }
 }
 
@@ -187,14 +189,14 @@ suspend fun exportVideo(
                         else last = images[c.src]
                     }
                 }
-                reader?.next()?.let { last = it }
+                reader?.next()?.let { f -> last?.let(::releaseFrame); last = f } // while a reader runs, [last] is its frame
                 val t = n / fps.toDouble()
                 // floating videos: one reader each while they show, one frame per output frame
                 val showing = doc.overlays.filter { it.kind == OV_VIDEO && t >= it.at && t < it.end }.map { it.id }.toSet()
-                for (id in floatReaders.keys - showing) { floatReaders.remove(id)?.close(); floatFrames.remove(id) }
+                for (id in floatReaders.keys - showing) { floatReaders.remove(id)?.close(); floatFrames.remove("@$id")?.let(::releaseFrame) }
                 for (o in doc.overlays.filter { it.id in showing }) {
                     val r = floatReaders.getOrPut(o.id) { overlayReader(projectId, o, t - o.at, max(w, h), fps) }
-                    r.next()?.let { floatFrames[o.videoKey] = it }
+                    r.next()?.let { f -> floatFrames.put(o.videoKey, f)?.let(::releaseFrame) }
                 }
                 val pics = if (floatFrames.isEmpty()) images else images + floatFrames
                 draw.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(w.toFloat(), h.toFloat())) {
@@ -263,8 +265,11 @@ suspend fun cutoutClip(projectId: String, c: VClip, fps: Int, model: String, pro
         while (true) {
             coroutineContext.ensureActive()
             val frame = reader.next() ?: break
-            val cut = removeBackground(frame, model) ?: return@withContext null
+            val cut = removeBackground(frame, model)
+            releaseFrame(frame)
+            if (cut == null) return@withContext null
             Store.writeBytes(Path(Store.assetPath(projectId, "$folder/${n.toString().padStart(5, '0')}.png")), encodePng(cut))
+            releaseFrame(cut)
             n++
             progress(min(1f, n.toFloat() / total))
         }
@@ -274,6 +279,7 @@ suspend fun cutoutClip(projectId: String, c: VClip, fps: Int, model: String, pro
         throw e
     } finally {
         reader.close()
+        releaseCutout()
     }
     c.copy(cutout = folder, cutFrom = c.inS, cutFps = fps)
 }

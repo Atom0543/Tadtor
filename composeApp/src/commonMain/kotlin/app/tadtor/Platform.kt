@@ -49,3 +49,15 @@ expect suspend fun downloadFile(url: String, dest: String, onProgress: (Float) -
 
 /** Cuts the subject out of [image] with the ONNX model at [model]: same size, background see-through. */
 expect fun removeBackground(image: androidx.compose.ui.graphics.ImageBitmap, model: String): androidx.compose.ui.graphics.ImageBitmap?
+
+/** Unloads the cut-out model (a few hundred MB) once a cut-out job is done; the next job loads it again. */
+expect fun releaseCutout()
+
+/** Frees the pixels of a video frame nothing shows any more, at once instead of whenever the garbage collector runs. */
+expect fun releaseFrame(frame: androidx.compose.ui.graphics.ImageBitmap)
+
+/** Puts the window in full screen over the whole monitor, taskbar included, or back (F11 does the same). */
+expect fun setFullScreen(on: Boolean)
+
+/** Whether the window is in full screen. */
+expect fun isFullScreen(): Boolean

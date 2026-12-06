@@ -148,6 +148,9 @@ import app.tadtor.pictureExts
 import app.tadtor.probeMedia
 import app.tadtor.readBytes
 import app.tadtor.toImageBitmap
+import app.tadtor.releaseFrame
+import app.tadtor.isFullScreen
+import app.tadtor.setFullScreen
 import app.tadtor.tr
 import app.tadtor.typeColor
 import app.tadtor.videoFrame
@@ -233,6 +236,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var timelineBox by remember { mutableStateOf(Rect.Zero) }
     val probe = remember { TimelineProbe() }
     var full by remember { mutableStateOf(false) }
+    var windowWasFull by remember { mutableStateOf(false) }
     var addAt by remember { mutableStateOf<Offset?>(null) }
     var busyText by remember { mutableStateOf("") }
     var busyProgress by remember { mutableStateOf(-1f) }
@@ -260,7 +264,30 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         "text" to t("ข้อความ", "Text"), "blank" to t("หน้าว่างสีพื้น", "Blank colour slide"),
     ).mapValues { tr(it.value.first, it.value.second) }
 
-    DisposableEffect(Unit) { onDispose { playback.stop(); busyJob?.cancel() } }
+    // full-screen viewing also takes the window full screen, and hands it back as it was
+    fun enterFull() {
+        windowWasFull = isFullScreen()
+        full = true
+        setFullScreen(true)
+        focus.requestFocus()
+    }
+    fun leaveFull() {
+        full = false
+        if (!windowWasFull) setFullScreen(false)
+        focus.requestFocus()
+    }
+    DisposableEffect(Unit) { onDispose { playback.stop(); busyJob?.cancel(); if (full && !windowWasFull) setFullScreen(false) } }
+    // video frames are big and come 30 a second: free the one being replaced right away
+    fun showFrame(f: ImageBitmap?) {
+        val old = frame
+        frame = f
+        if (old != null && old !== f) releaseFrame(old)
+    }
+    fun showOverlayFrame(key: String, f: ImageBitmap) {
+        val old = vframes[key]
+        vframes[key] = f
+        if (old != null && old !== f) releaseFrame(old)
+    }
     // pictures for picture overlays and still clips, at full size
     val shelf = doc.shelf
     val pictureSrcs = (doc.overlays.filter { it.kind == OV_PICTURE }.map { it.src } + shelf.filter { it.kind == LIB_PICTURE }.map { it.src }).toSet()
@@ -290,7 +317,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         delay(40)
         for (o in floating) {
             val (w, h) = o.decodeSize(480)
-            withContext(Dispatchers.IO) { videoFrame(Store.assetPath(meta.id, o.src), o.inS + playhead - o.at, w, h) }?.let { vframes[o.videoKey] = it }
+            withContext(Dispatchers.IO) { videoFrame(Store.assetPath(meta.id, o.src), o.inS + playhead - o.at, w, h) }?.let { showOverlayFrame(o.videoKey, it) }
         }
     }
     // the still frame under the playhead (playback sets frames itself)
@@ -299,9 +326,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     LaunchedEffect(under?.first?.id, under?.first?.src, under?.first?.cutout, srcT?.let { (it * 30).toLong() }, playback.playing, doc.aspect, full) {
         if (playback.playing) return@LaunchedEffect
         val c = under?.first
-        if (c == null || c.kind != CLIP_VIDEO || srcT == null) { frame = null; return@LaunchedEffect }
+        if (c == null || c.kind != CLIP_VIDEO || srcT == null) { showFrame(null); return@LaunchedEffect }
         delay(40)
-        frame = withContext(Dispatchers.IO) { clipFrame(meta.id, c, srcT, pw, ph) }
+        showFrame(withContext(Dispatchers.IO) { clipFrame(meta.id, c, srcT, pw, ph) })
     }
 
     fun save(d: VideoDoc) = scope.launch(Dispatchers.IO) { Store.writeProjectFile(meta, VIDEO_DOC, json.encodeToString(d)) }
@@ -350,10 +377,12 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                         }
                         var f: ImageBitmap? = null
                         while (began.getValue(o.id) + read.getValue(o.id) / fps.toDouble() <= now) {
-                            f = withContext(Dispatchers.IO) { r.next() } ?: break
+                            val next = withContext(Dispatchers.IO) { r.next() } ?: break
+                            f?.let { releaseFrame(it) } // caught up past it: never shown
+                            f = next
                             read[o.id] = read.getValue(o.id) + 1
                         }
-                        if (f != null) vframes[o.videoKey] = f
+                        if (f != null) showOverlayFrame(o.videoKey, f)
                     }
                     delay(15)
                 }
@@ -366,7 +395,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             while (playback.player === sound && now < end) {
                 val cur = d.clipAt(now)
                 if (cur == null || cur.first.kind != CLIP_VIDEO) {
-                    frame = null
+                    showFrame(null)
                     val until = cur?.let { it.second + it.first.length } ?: end
                     while (playback.player === sound) {
                         now = clock()
@@ -386,9 +415,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                         val f = withContext(Dispatchers.IO) { reader.next() } ?: break
                         val ft = clipT0 + k++ / fps.toDouble()
                         val late = clock() - ft
-                        if (late > .1) continue
+                        if (late > .1) { releaseFrame(f); continue }
                         if (late < 0) delay((-late * 1000).toLong())
-                        frame = f
+                        showFrame(f)
                         playhead = ft
                     }
                 } finally {
@@ -687,7 +716,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         Modifier.fillMaxSize().background(Palette.ground).focusRequester(focus).focusable()
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) false
-                else if (e.key == KeyCode.Escape && full) { full = false; true }
+                else if (e.key == KeyCode.Escape && full) { leaveFull(); true }
                 else if (e.isCtrlPressed && e.key == KeyCode.Z && !e.isShiftPressed) { undo(); true }
                 else if (e.isCtrlPressed && (e.key == KeyCode.Y || (e.key == KeyCode.Z && e.isShiftPressed))) { redo(); true }
                 else if (e.key == KeyCode.Spacebar) { toggle(); true }
@@ -865,22 +894,31 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             // tool bar above the timeline
             Row(Modifier.fillMaxWidth().height(46.dp).background(Palette.panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ToolChip(Icons.Outlined.ContentCut, tr("แยก", "Split"), selected != null && inside || (selected == null && under != null)) { split() }
-                ToolChip(Icons.Outlined.FirstPage, tr("ตัดหน้า", "Trim start"), inside) { trimTo(true) }
-                ToolChip(Icons.Outlined.LastPage, tr("ตัดหลัง", "Trim end"), inside) { trimTo(false) }
-                ToolChip(Icons.Outlined.Delete, tr("ลบ", "Delete"), sel.isNotEmpty()) { delete() }
-                Divider()
-                ToolChip(Icons.Outlined.Link, tr("จัดกลุ่ม", "Group"), selOverlays.size > 1 && selOverlays.map { it.gid }.toSet().let { it.size > 1 || it.first().isEmpty() }) { group() }
-                ToolChip(Icons.Outlined.LinkOff, tr("แยกกลุ่ม", "Ungroup"), selOverlays.any { it.gid.isNotEmpty() } || (selOverlays.singleOrNull()?.group != null)) { ungroup() }
-                Divider()
-                ToolChip(Icons.Outlined.GraphicEq, tr("แยกเสียง", "Extract audio"), selClip != null && selClip.kind == CLIP_VIDEO && selClip.hasAudio && !selClip.muted) { extractSound() }
-                ToolChip(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background"), selClip != null && selClip.kind == CLIP_VIDEO) { removeVideoBackground() }
+                // only what applies to the selection shows
+                if (inside) {
+                    ToolChip(Icons.Outlined.FirstPage, tr("ตัดหน้า", "Trim start"), true) { trimTo(true) }
+                    ToolChip(Icons.Outlined.LastPage, tr("ตัดหลัง", "Trim end"), true) { trimTo(false) }
+                }
+                if (sel.isNotEmpty()) ToolChip(Icons.Outlined.Delete, tr("ลบ", "Delete"), true) { delete() }
+                val canGroup = selOverlays.size > 1 && selOverlays.map { it.gid }.toSet().let { it.size > 1 || it.first().isEmpty() }
+                val canUngroup = selOverlays.any { it.gid.isNotEmpty() } || (selOverlays.singleOrNull()?.group != null)
+                if (canGroup || canUngroup) {
+                    Divider()
+                    if (canGroup) ToolChip(Icons.Outlined.Link, tr("จัดกลุ่ม", "Group"), true) { group() }
+                    if (canUngroup) ToolChip(Icons.Outlined.LinkOff, tr("แยกกลุ่ม", "Ungroup"), true) { ungroup() }
+                }
+                if (selClip != null && selClip.kind == CLIP_VIDEO) {
+                    Divider()
+                    if (selClip.hasAudio && !selClip.muted) ToolChip(Icons.Outlined.GraphicEq, tr("แยกเสียง", "Extract audio"), true) { extractSound() }
+                    ToolChip(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background"), true) { removeVideoBackground() }
+                }
                 Spacer(Modifier.weight(1f))
                 ToolButton(Icons.Outlined.SkipPrevious, tr("ไปต้น", "To start"), { seek(0.0) })
                 ToolButton(if (playback.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, tr("เล่น / หยุด (Space)", "Play / pause (Space)"), ::toggle)
                 Gap(6)
                 Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim)
                 Gap(10)
-                ToolButton(Icons.Outlined.Fullscreen, tr("ดูเต็มจอ", "Full screen"), { full = true; focus.requestFocus() })
+                ToolButton(Icons.Outlined.Fullscreen, tr("ดูเต็มจอ", "Full screen"), ::enterFull)
             }
             // row counts come from the saved project, so they stay put while a drag previews another row
             val oLanes = overlayRows()
@@ -893,7 +931,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                         (if (o.gid.isNotEmpty()) "🔗 " else "") + o.name,
                         leftRoom = if (o.kind == OV_VIDEO) min(o.at, o.inS) else o.at, rightRoom = if (o.kind == OV_VIDEO) o.srcLen - o.inS - o.length else 3600.0,
                         thumb = if (o.kind == OV_PICTURE) images[o.src] else if (o.kind == OV_VIDEO) thumbs[o.src] else null,
-                        marks = if (o.keys.size > 1) o.keys.map { it.t }.filter { it >= 0 && it <= o.length } else emptyList(),
+                        marks = if (o.animated) o.keys.map { it.t }.filter { it >= 0 && it <= o.length } else emptyList(),
                     )
                 })
             } + TLane(KIND_MAIN, tr("วิดีโอ", "Video"), 60.dp, doc.clips.mapIndexed { i, c ->
@@ -979,7 +1017,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     Spacer(Modifier.weight(1f))
                     Text(tr("กด Esc เพื่อออก", "Press Esc to leave"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
                     Gap(10)
-                    ToolButton(Icons.Outlined.FullscreenExit, tr("ออกจากเต็มจอ (Esc)", "Leave full screen (Esc)"), { full = false; focus.requestFocus() })
+                    ToolButton(Icons.Outlined.FullscreenExit, tr("ออกจากเต็มจอ (Esc)", "Leave full screen (Esc)"), ::leaveFull)
                 }
             }
         }

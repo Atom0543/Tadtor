@@ -105,6 +105,7 @@ import app.tadtor.cutoutModelPath
 import app.tadtor.cutoutModelReady
 import app.tadtor.downloadFile
 import app.tadtor.removeBackground
+import app.tadtor.releaseCutout
 import app.tadtor.ExportDialog
 import app.tadtor.ChoiceRow
 import app.tadtor.pickSaveFile
@@ -303,7 +304,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 }
                 cutText = cutTexts.third
                 cutProgress = -1f
-                val out = withContext(Dispatchers.Default) { removeBackground(img, cutoutModelPath()) }
+                val out = withContext(Dispatchers.Default) { removeBackground(img, cutoutModelPath()).also { releaseCutout() } }
                 if (out == null) { importError = cutTexts.second; return@launch }
                 val name = "${nowMillis().toString(36)}_${layer.name.take(40)}_cut.png"
                 withContext(Dispatchers.IO) { Store.writeBytes(kotlinx.io.files.Path(Store.assetPath(meta.id, name)), encodePng(out)) }

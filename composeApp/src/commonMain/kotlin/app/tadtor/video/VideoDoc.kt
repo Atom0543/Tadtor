@@ -126,8 +126,11 @@ data class Overlay(
     val inS: Double = 0.0,
     val srcLen: Double = 0.0,
     val hasAudio: Boolean = false,
+    val keyed: Boolean = false,
 ) {
     val end get() = at + length
+    /** Keyframed: the user placed keys, so edits make keys instead of changing the whole overlay. */
+    val animated get() = keyed || keys.size > 1
 }
 
 
@@ -231,23 +234,28 @@ fun Overlay.stateAt(t: Double): Key {
 fun Overlay.keyAt(t: Double) = keys.indexOfFirst { abs(it.t - t) < 1 / 120.0 }
 
 /**
- * Applies [f] at [t]. A still overlay (one key) changes as a whole; an animated one changes the key at [t],
+ * Applies [f] at [t]. A still overlay changes as a whole; an animated one changes the key at [t],
  * or gets a new key there.
  */
 fun Overlay.edit(t: Double, f: (Key) -> Key): Overlay {
-    if (keys.size == 1) return copy(keys = listOf(f(keys[0])))
+    if (!animated) return copy(keys = listOf(f(keys[0])))
     val i = keyAt(t)
     if (i >= 0) return copy(keys = keys.mapIndexed { j, k -> if (j == i) f(k) else k })
     return copy(keys = (keys + f(stateAt(t))).sortedBy { it.t })
 }
 
-/** Adds a key at [t] holding the current state. */
-fun Overlay.addKey(t: Double): Overlay = if (keyAt(t) >= 0) this else copy(keys = (keys + stateAt(t)).sortedBy { it.t })
+/** Adds a key at [t] holding the current state; on a still overlay this first key starts the animation. */
+fun Overlay.addKey(t: Double): Overlay =
+    if (!animated) copy(keyed = true, keys = listOf(keys[0].copy(t = t)))
+    else if (keyAt(t) >= 0) this
+    else copy(keys = (keys + stateAt(t)).sortedBy { it.t })
 
-/** Removes the key at [t]; the last key always stays. */
+/** Removes the key at [t]; removing the only key makes the overlay still again. */
 fun Overlay.removeKey(t: Double): Overlay {
     val i = keyAt(t)
-    return if (i < 0 || keys.size == 1) this else copy(keys = keys.filterIndexed { j, _ -> j != i })
+    return if (i < 0) this
+    else if (keys.size == 1) copy(keyed = false)
+    else copy(keys = keys.filterIndexed { j, _ -> j != i })
 }
 
 /** Draws a picture inside [w]x[h], keeping its shape, centred. */

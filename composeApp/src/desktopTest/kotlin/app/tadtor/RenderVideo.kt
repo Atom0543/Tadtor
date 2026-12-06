@@ -65,7 +65,7 @@ class RenderVideo {
         val doc = VideoDoc(
             clips = listOf(VClip("c1", v, "คลิปทะเล", CLIP_VIDEO, 0.0, 4.0, 4.0, hasAudio = true), VClip("c2", v, "คลิปสอง", CLIP_VIDEO, 1.0, 3.0, 4.0, hasAudio = true)),
             overlays = listOf(
-                Overlay("t", "", "ทะเลสวยมาก", 0.0, 3.0, listOf(Key(0.0, 960f, 540f, img.width.toFloat(), img.height.toFloat())), kind = OV_TEXT, text = spec),
+                Overlay("t", "", "ทะเลสวยมาก", 0.0, 3.0, listOf(Key(0.0, 960f, 540f, img.width.toFloat(), img.height.toFloat()), Key(1.5, 700f, 400f, img.width.toFloat(), img.height.toFloat())), kind = OV_TEXT, text = spec),
                 Overlay("s", "", "YouTube", .5, 2.5, listOf(Key(0.0, 1650f, 900f, 220f, 220f)), lane = 1, kind = OV_STICKER, sticker = "si_youtube", tint = 0xFFFF0000),
             ),
             audio = listOf(AudioClip("a", v, "เสียงคลิป", 0.0, 4.0, 4.0, 0.0, 0)),
@@ -88,6 +88,9 @@ class RenderVideo {
             scene.shot("video-clip-selected")
             scene.click(768f, 268f)
             scene.shot("video-text-selected")
+            // clicking the 1.5 s keyframe diamond takes the playhead there
+            scene.click(166f, 675f)
+            scene.shot("video-key-clicked")
             scene.click(36f, 80f)
             scene.shot("video-after-tab")
             // the sticker on layer 2 dragged down to layer 1 must stay on layer 1 (it used to get lane -1 and vanish)

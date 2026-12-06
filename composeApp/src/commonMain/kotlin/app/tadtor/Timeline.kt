@@ -90,6 +90,9 @@ fun fmtTime(t: Double): String {
     return "${s / 60}:${(s % 60).toString().padStart(2, '0')}.${tenths % 10}"
 }
 
+/** Keyframe diamonds on the timeline (the one under the playhead takes the accent colour). */
+private val KeyColor = Color(0xFFFFD45E)
+
 private val steps = doubleArrayOf(.1, .2, .5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0)
 
 /**
@@ -125,9 +128,12 @@ fun Timeline(
         val addTile = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.toPx() }
         val addGap = with(androidx.compose.ui.platform.LocalDensity.current) { 22.dp.toPx() }
         val grip = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
+        val keyR = with(androidx.compose.ui.platform.LocalDensity.current) { 7.dp.toPx() }
         val laneHs = lanes.map { with(androidx.compose.ui.platform.LocalDensity.current) { it.height.toPx() } }
         val laneHsNow by rememberUpdatedState(laneHs)
         fun xOf(t: Double) = labelW + (t * pps).toFloat() - scrollX
+        // a key at either end is pulled in past the trim grip so it is never cut off or in the way
+        fun keyX(bx: Float, w: Float, m: Double) = (bx + (m * pps).toFloat()).let { if (w > (grip + keyR) * 2) it.coerceIn(bx + grip + keyR, bx + w - grip - keyR) else it }
         fun tOf(x: Float) = max(0.0, ((x - labelW + scrollX) / pps).toDouble())
         fun laneTop(i: Int) = rulerH - scrollY + laneHsNow.take(i).sum()
         fun laneAt(y: Float): Int {
@@ -170,6 +176,11 @@ fun Timeline(
                         }
                         if (p0.x < labelW && p0.y >= rulerH) { addLane?.onHead?.let { it(); ch.consume() }; continue }
                         if (p0.x < labelW) continue
+                        // a keyframe: pick its block and go to it, so the panel edits that key
+                        val keyLane = laneAt(p0.y)
+                        val keyHit = lanesNow.getOrNull(keyLane)?.takeIf { abs(p0.y - (laneTop(keyLane) + laneHsNow[keyLane] / 2)) <= keyR + 3f }?.items
+                            ?.firstNotNullOfOrNull { item -> item.marks.firstOrNull { m -> abs(keyX(xOf(item.start), (item.length * pps).toFloat(), m) - p0.x) <= keyR }?.let { item to it } }
+                        if (keyHit != null) { onSelect(keyHit.first.id, additive); onSeek(keyHit.first.start + keyHit.second); ch.consume(); continue }
                         if (p0.y < rulerH) {
                             action = ACT_SEEK
                         } else {
@@ -321,12 +332,6 @@ fun Timeline(
                                 TextStyle(color = Color.White, fontSize = 11.sp), overflow = TextOverflow.Ellipsis, maxLines = 1,
                                 size = Size(max(1f, w - 12f), 16.sp.toPx()),
                             )
-                            for (m in it.marks) {
-                                val mx = bx + (m * pps).toFloat()
-                                val my = y + ih - 7f
-                                val d = Path().apply { moveTo(mx, my - 5f); lineTo(mx + 5f, my); lineTo(mx, my + 5f); lineTo(mx - 5f, my); close() }
-                                drawPath(d, Color.White)
-                            }
                         }
                         if (sel) {
                             drawRoundRect(Color.White, Offset(bx, y), Size(w, ih), CornerRadius(6f), style = Stroke(2f))
@@ -335,6 +340,15 @@ fun Timeline(
                                 drawRoundRect(Color.White, Offset(gx, y), Size(grip, ih), CornerRadius(4f))
                                 drawLine(Palette.ground, Offset(gx + grip / 2, y + ih * .35f), Offset(gx + grip / 2, y + ih * .65f), 2f)
                             }
+                        }
+                        // keyframes on top of everything, the one under the playhead lit up
+                        for (m in it.marks) {
+                            val mx = keyX(bx, w, m)
+                            val my = y + ih / 2
+                            val on = abs(it.start + m - playhead) < 1 / 60.0
+                            val d = Path().apply { moveTo(mx, my - keyR); lineTo(mx + keyR, my); lineTo(mx, my + keyR); lineTo(mx - keyR, my); close() }
+                            drawPath(d, if (on) Palette.accent else KeyColor)
+                            drawPath(d, Palette.ground, style = Stroke(2f))
                         }
                     }
                     if (lane.onAdd != null) {

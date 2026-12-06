@@ -64,7 +64,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Tadtor"
-            packageVersion = "0.2.8"
+            packageVersion = "0.2.9"
             modules("java.instrument", "jdk.unsupported")
             windows {
                 menu = true

@@ -5,7 +5,8 @@ import kotlin.math.roundToLong
 /**
  * One piece of sound on a timeline: source seconds [inS]..[outS] of input number [input],
  * starting at timeline second [at], played at [speed]. With [gains] (seconds into the part, volume)
- * the volume slides between those points instead of staying at [volume].
+ * the volume slides between those points instead of staying at [volume]. With [steps] (source seconds into
+ * the part where a step starts, its speed) the speed changes at those points instead of staying at [speed].
  */
 data class MixPart(
     val input: Int,
@@ -17,8 +18,9 @@ data class MixPart(
     val fadeOut: Double = 0.0,
     val speed: Float = 1f,
     val gains: List<Pair<Double, Float>> = emptyList(),
+    val steps: List<Pair<Double, Float>> = emptyList(),
 ) {
-    val length get() = (outS - inS) / speed
+    val length get() = if (steps.isEmpty()) (outS - inS) / speed else steps.indices.sumOf { k -> ((if (k + 1 < steps.size) steps[k + 1].first else outS - inS) - steps[k].first) / steps[k].second }
 }
 
 /** Seconds as ffmpeg wants them: plain decimals, never "1.0E-4". */
@@ -62,7 +64,15 @@ fun mixArgs(inputs: List<String>, parts: List<MixPart>, from: Double, to: Double
     used.forEachIndexed { i, p ->
         val len = p.length
         g.append("[${p.input}:a]atrim=start=${sec(p.inS)}:end=${sec(p.outS)},asetpts=PTS-STARTPTS,")
-        g.append(tempo(p.speed))
+        if (p.steps.size > 1) {
+            // one chain whatever the number of steps: cut at the steps, each at its own speed, joined again
+            g.append("asegment=timestamps=${p.steps.drop(1).joinToString("|") { sec(it.first) }}")
+            p.steps.indices.forEach { g.append("[s${i}_$it]") }
+            g.append(";")
+            p.steps.forEachIndexed { k, s -> g.append("[s${i}_$k]${tempo(s.second)}anull[t${i}_$k];") }
+            p.steps.indices.forEach { g.append("[t${i}_$it]") }
+            g.append("concat=n=${p.steps.size}:v=0:a=1,")
+        } else g.append(tempo(if (p.steps.size == 1) p.steps[0].second else p.speed))
         g.append("aresample=44100,aformat=channel_layouts=stereo,")
         g.append(if (p.gains.isEmpty()) "volume=${sec(p.volume.toDouble())}," else "volume='${gainExpr(p.gains)}':eval=frame,")
         if (p.fadeIn > 0) g.append("afade=t=in:st=0:d=${sec(p.fadeIn)},")

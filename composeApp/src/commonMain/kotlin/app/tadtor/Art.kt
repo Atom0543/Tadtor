@@ -37,29 +37,37 @@ expect fun renderText(spec: TextSpec, regular: String?, bold: String?, chars: In
 /** How [spec] breaks into lines at [width] pixels: the same breaks [renderText] makes, between words (Thai too). */
 expect fun textLines(spec: TextSpec, regular: String?, bold: String?, width: Float): List<String>
 
-class FontFace(val name: String, val regular: String, val bold: String?)
+const val FONT_LATIN = 0
+const val FONT_THAI = 1
+const val FONT_OWN = 2
 
-private val builtinFonts = listOf(
-    "Anuphan" to "Anuphan", "Kanit" to "Kanit", "Sarabun" to "Sarabun", "Prompt" to "Prompt", "Mitr" to "Mitr",
-    "Chakra Petch" to "ChakraPetch", "Bai Jamjuree" to "BaiJamjuree", "Kodchasan" to "Kodchasan", "Charmonman" to "Charmonman",
-    "Itim" to "Itim", "Sriracha" to "Sriracha", "Pattaya" to "Pattaya",
-)
+/** A font family. [script] says whether it has Thai letters, or [FONT_OWN] for one the user added; [style] is Sans, Serif, Display, Hand or Mono. */
+class FontFace(val name: String, val regular: String, val bold: String?, val script: Int = FONT_OWN, val style: String = "")
+
+/** A bundled family, as listed in files/fonts/fonts.tsv: shown name, file name, Thai, style. */
+private class Builtin(val name: String, val file: String, val thai: Boolean, val style: String)
+
 private val fontExts = listOf("ttf", "otf")
 val fontPickExts = fontExts
 
-/** Fonts for text overlays: the bundled ones plus any the user adds, all kept in appData/fonts. */
+/** Fonts for text overlays: the bundled ones (Google Fonts, OFL) plus any the user adds, all kept in appData/fonts. */
 object Fonts {
     private val dir = Path(appDataDir(), "fonts")
     var faces by mutableStateOf<List<FontFace>>(emptyList())
         private set
+    private var builtin: List<Builtin> = emptyList()
 
     @OptIn(ExperimentalResourceApi::class)
     suspend fun install() {
         SystemFileSystem.createDirectories(dir)
-        for ((name, file) in builtinFonts) for (w in listOf("Regular", "Bold")) {
-            val dest = Path(dir, "$name-$w.ttf")
+        builtin = Res.readBytes("files/fonts/fonts.tsv").decodeToString().lines().filter { it.isNotBlank() }.map { l ->
+            val p = l.split('\t')
+            Builtin(p[0], p[1], p[2] == "1", p[3])
+        }.sortedBy { if (it.name == "Anuphan") 0 else 1 }
+        for (b in builtin) for (w in listOf("Regular", "Bold")) {
+            val dest = Path(dir, "${b.name}-$w.ttf")
             if (SystemFileSystem.exists(dest)) continue
-            val bytes = runCatching { Res.readBytes("files/fonts/$file-$w.ttf") }.getOrNull() ?: continue
+            val bytes = runCatching { Res.readBytes("files/fonts/${b.file}-$w.ttf") }.getOrNull() ?: continue
             Store.writeBytes(dest, bytes)
         }
         scan()
@@ -72,12 +80,13 @@ object Fonts {
             val w = base.substringAfterLast('-', "")
             if (w == "Regular" || w == "Bold") base.substringBeforeLast('-') else base
         }
-        val order = builtinFonts.map { it.first }
+        val order = builtin.map { it.name }
         faces = byFamily.map { (name, fs) ->
             val bold = fs.firstOrNull { it.name.substringBeforeLast('.').endsWith("-Bold") }
             val regular = fs.firstOrNull { it != bold } ?: bold!!
-            FontFace(name, regular.toString(), if (bold != null && bold != regular) bold.toString() else null)
-        }.sortedWith(compareBy({ order.indexOf(it.name).let { i -> if (i < 0) 99 else i } }, { it.name.lowercase() }))
+            val b = builtin.firstOrNull { it.name == name }
+            FontFace(name, regular.toString(), if (bold != null && bold != regular) bold.toString() else null, if (b == null) FONT_OWN else if (b.thai) FONT_THAI else FONT_LATIN, b?.style ?: "")
+        }.sortedWith(compareBy({ order.indexOf(it.name).let { i -> if (i < 0) 9999 else i } }, { it.name.lowercase() }))
     }
 
     /** Copies a font file in; returns its family name, or null if it is not a font. */
@@ -93,36 +102,43 @@ object Fonts {
     fun find(name: String): FontFace? = faces.firstOrNull { it.name == name } ?: faces.firstOrNull()
 }
 
-class Sticker(val id: String, val name: String, val color: Long)
+/** A logo or symbol: [group] is "brand" for logos, else a Material Symbols category; [words] are what a search matches. */
+class Sticker(val id: String, val name: String, val color: Long, val group: String, val words: String)
 
 /** Built-in logos (Simple Icons, CC0) and symbols (Material Symbols, Apache-2.0), recoloured on use. */
 object Stickers {
-    val social = listOf(
-        Sticker("si_youtube", "YouTube", 0xFFFF0000), Sticker("si_facebook", "Facebook", 0xFF0866FF), Sticker("si_tiktok", "TikTok", 0xFFFFFFFF),
-        Sticker("si_instagram", "Instagram", 0xFFFF0069), Sticker("si_line", "LINE", 0xFF00C300), Sticker("si_x", "X", 0xFFFFFFFF),
-        Sticker("si_threads", "Threads", 0xFFFFFFFF), Sticker("si_messenger", "Messenger", 0xFF00B2FF), Sticker("si_whatsapp", "WhatsApp", 0xFF25D366),
-        Sticker("si_telegram", "Telegram", 0xFF26A5E4), Sticker("si_discord", "Discord", 0xFF5865F2), Sticker("si_twitch", "Twitch", 0xFF9146FF),
-        Sticker("si_spotify", "Spotify", 0xFF1ED760), Sticker("si_shopee", "Shopee", 0xFFEE4D2D), Sticker("si_github", "GitHub", 0xFFFFFFFF),
-        Sticker("si_linkedin", "LinkedIn", 0xFF0A66C2), Sticker("si_pinterest", "Pinterest", 0xFFBD081C), Sticker("si_snapchat", "Snapchat", 0xFFFFFC00),
-        Sticker("si_reddit", "Reddit", 0xFFFF4500), Sticker("si_netflix", "Netflix", 0xFFE50914),
-    )
-    val icons = listOf(
-        "arrow_forward", "arrow_back", "arrow_upward", "arrow_downward", "north_east", "favorite", "star", "thumb_up", "check_circle", "cancel",
-        "notifications", "location_on", "play_circle", "chat_bubble", "share", "bolt", "local_fire_department", "mood", "celebration", "music_note",
-        "shopping_cart", "call", "mail", "info", "warning", "lightbulb", "visibility", "touch_app", "add_circle", "schedule",
-    ).map { Sticker("ms_$it", it, if (it == "favorite") 0xFFFF3B5C else if (it == "star") 0xFFFFC107 else 0xFFFFFFFF) }
+    var brands by mutableStateOf<List<Sticker>>(emptyList())
+        private set
+    var icons by mutableStateOf<List<Sticker>>(emptyList())
+        private set
+    private var svg: Map<String, String> = emptyMap()
 
-    private var svg: Map<String, ByteArray> = emptyMap()
+    /** A brand's own colour, or white when it is too dark to see on video. */
+    private fun brandColor(hex: String): Long {
+        val c = hex.toLong(16)
+        val lum = .299 * (c shr 16 and 0xFF) + .587 * (c shr 8 and 0xFF) + .114 * (c and 0xFF)
+        return if (lum < 40) 0xFFFFFFFF else 0xFF000000 or c
+    }
 
     @OptIn(ExperimentalResourceApi::class)
     suspend fun load() {
         if (svg.isNotEmpty()) return
-        svg = (social + icons).mapNotNull { s -> runCatching { s.id to Res.readBytes("files/stickers/${s.id}.svg") }.getOrNull() }.toMap()
+        val all = HashMap<String, String>()
+        fun rows(bytes: ByteArray) = bytes.decodeToString().lines().filter { it.isNotBlank() }.map { it.split('\t', limit = 4) }
+        val b = rows(Res.readBytes("files/stickers/brands.tsv")).map { (id, title, hex, s) -> all[id] = s; Sticker(id, title, brandColor(hex), "brand", title.lowercase()) }
+        val i = rows(Res.readBytes("files/stickers/icons.tsv")).map { (id, group, tags, s) ->
+            all[id] = s
+            val name = id.removePrefix("ms_")
+            Sticker(id, name.replace('_', ' '), if (name == "favorite") 0xFFFF3B5C else if (name == "star") 0xFFFFC107 else 0xFFFFFFFF, group, "${name.replace('_', ' ')} $tags")
+        }
+        svg = all
+        brands = b
+        icons = i
     }
 
     /** The sticker drawn [side] pixels on its long side in [tint]. */
     fun render(id: String, tint: Long, side: Int): ImageBitmap? {
-        val src = svg[id]?.decodeToString() ?: return null
+        val src = svg[id] ?: return null
         val hex = (tint and 0xFFFFFF).toString(16).padStart(6, '0')
         val alpha = ((tint ushr 24) and 0xFF) / 255f
         val colored = src.replaceFirst("<svg ", "<svg fill=\"#$hex\" fill-opacity=\"$alpha\" ")

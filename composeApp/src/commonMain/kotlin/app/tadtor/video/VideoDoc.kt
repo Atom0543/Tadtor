@@ -62,7 +62,7 @@ const val CLIP_VIDEO = 0
 const val CLIP_IMAGE = 1
 const val CLIP_COLOR = 2
 
-/** A piece of the main track. Its timeline length is source [inS]..[outS] at [speed]; pictures and plain [color] slides use 0..duration. */
+/** A piece of the main track. Its timeline length is source [inS]..[outS] at [speed] (or along [curve]); pictures and plain [color] slides use 0..duration. */
 @Serializable
 data class VClip(
     val id: String,
@@ -80,8 +80,12 @@ data class VClip(
     val cutFrom: Double = 0.0,
     val cutFps: Int = 0,
     val color: Long = 0xFFFFFFFF,
+    // two or more points: the speed changes along the clip and [speed] is not used
+    val curve: List<SpeedPt> = emptyList(),
+    // set while the clip plays backwards: [src] is then a reversed copy
+    val rev: Rev? = null,
 ) {
-    val length get() = (outS - inS) / speed
+    val length get() = timeAt(outS)
 }
 
 const val EASE_LINEAR = 0

@@ -48,6 +48,8 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
@@ -117,7 +119,6 @@ import app.tadtor.SoundPlayer
 import app.tadtor.Strip
 import app.tadtor.videoStrip
 import app.tadtor.Sticker
-import app.tadtor.Stickers
 import app.tadtor.Store
 import app.tadtor.Settings
 import app.tadtor.writeTextSafely
@@ -185,6 +186,7 @@ private const val TAB_MEDIA = 0
 private const val TAB_AUDIO = 1
 private const val TAB_TEXT = 2
 private const val TAB_STICKER = 3
+private const val TAB_SUB = 4
 
 private val textColor = Color(0xFF9B8CFF)
 private val stickerColor = Color(0xFF4FC3F7)
@@ -282,6 +284,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         "noModel" to t("โหลดตัวลบพื้นหลังไม่สำเร็จ ลองใหม่อีกครั้ง", "Could not download the background remover, try again"),
         "cutting" to t("กำลังลบพื้นหลังทีละเฟรม…", "Removing the background frame by frame…"),
         "cutFail" to t("ลบพื้นหลังวิดีโอไม่สำเร็จ", "Could not remove the video background"),
+        "reversing" to t("กำลังทำคลิปเล่นย้อนกลับ…", "Making the clip play backwards…"),
+        "revFail" to t("ทำคลิปเล่นย้อนกลับไม่สำเร็จ", "Could not reverse the clip"),
         "text" to t("ข้อความ", "Text"), "blank" to t("หน้าว่างสีพื้น", "Blank colour slide"),
         "noSpeech" to t("ไม่พบเสียงพูดในวิดีโอนี้", "No speech found in this video"), "srt" to t("บันทึกซับไตเติล", "Save subtitles"),
         "subLine" to t("ข้อความซับ", "Subtitle text"),
@@ -355,7 +359,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     }
     // the still frame under the playhead (playback sets frames itself)
     val under = doc.clipAt(playhead)
-    val srcT = under?.let { (c, s) -> c.inS + (playhead - s) * c.speed }
+    val srcT = under?.let { (c, s) -> c.srcAt(playhead - s) }
     LaunchedEffect(under?.first?.id, under?.first?.src, under?.first?.cutout, srcT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
         if (playback.playing) return@LaunchedEffect
         val c = under?.first
@@ -457,7 +461,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     val ready = ahead?.await()
                     ahead = null
                     val opened = if (ready != null && ready.clip === c && now - s < .05) ready else { ready?.close(); null }
-                    val reader = opened?.reader ?: withContext(Dispatchers.IO) { clipReader(meta.id, c, c.inS + (now - s) * c.speed, w, h, fps) }
+                    val reader = opened?.reader ?: withContext(Dispatchers.IO) { clipReader(meta.id, c, c.srcAt(now - s), w, h, fps) }
                     val after = d.clips.getOrNull(i + 1)?.takeIf { it.kind == CLIP_VIDEO }
                     if (after != null) ahead = async(Dispatchers.IO) {
                         val r = clipReader(meta.id, after, after.inS, w, h, fps)
@@ -530,7 +534,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         val b = history.committed
         if (b.clips.any { it.id == id }) {
             live(b.copy(clips = b.clips.updateClip(id) { c ->
-                if (c.kind == CLIP_VIDEO) c.copy(inS = c.inS + dl * c.speed, outS = c.outS + dr * c.speed) else c.copy(outS = max(.1, c.outS + dr - dl))
+                if (c.kind == CLIP_VIDEO) c.trimmedBy(dl, dr) else c.copy(outS = max(.1, c.outS + dr - dl))
             }), done)
         } else if (b.subs.any { it.id == id }) {
             live(b.copy(subs = b.subs.map { s -> if (s.id == id) s.copy(at = max(0.0, s.at + dl), length = max(.1, s.length - dl + dr)) else s }), done)
@@ -554,9 +558,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         val inMain = main != null && (main.first.id == selected || d.overlays.none { it.id == selected } && d.audio.none { it.id == selected })
         if (main != null && inMain && playhead - main.second > .05 && main.second + main.first.length - playhead > .05) {
             val (c, s) = main
-            val cut = c.inS + (playhead - s) * c.speed
-            val right = if (c.kind == CLIP_VIDEO) c.copy(id = newId(), inS = cut) else c.copy(id = newId(), outS = c.outS - (playhead - s))
-            val left = if (c.kind == CLIP_VIDEO) c.copy(outS = cut) else c.copy(outS = playhead - s)
+            val (left, right) = if (c.kind == CLIP_VIDEO) c.cutAt(playhead - s, newId()) else c.copy(outS = playhead - s) to c.copy(id = newId(), outS = c.outS - (playhead - s))
             commit(d.copy(clips = d.clips.flatMap { if (it.id == c.id) listOf(left, right) else listOf(it) }))
             sel = setOf(right.id)
             return
@@ -796,6 +798,23 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             }
         }
     }
+    fun reverse() {
+        val c = history.current.clips.firstOrNull { it.id == selected && it.kind == CLIP_VIDEO } ?: return
+        playback.stop()
+        busyJob = scope.launch {
+            try {
+                busyText = txt.getValue("reversing")
+                busyProgress = 0f
+                val done = reverseClip(meta.id, c) { busyProgress = it }
+                if (done == null) { error = txt.getValue("revFail"); return@launch }
+                val d = history.current
+                commit(d.copy(clips = d.clips.updateClip(c.id) { it.copy(src = done.src, inS = done.inS, outS = done.outS, srcLen = done.srcLen, rev = done.rev, cutout = "") }))
+            } finally {
+                busyText = ""
+                busyJob = null
+            }
+        }
+    }
     fun startExport() {
         export.error = ""
         export.job = scope.launch {
@@ -877,7 +896,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 // left: what to add
                 val tabs = listOf(
                     Triple(Icons.Outlined.VideoLibrary, tr("สื่อ", "Media"), TAB_MEDIA), Triple(Icons.Outlined.LibraryMusic, tr("เสียง", "Audio"), TAB_AUDIO),
-                    Triple(Icons.Outlined.TextFields, tr("ข้อความ", "Text"), TAB_TEXT), Triple(Icons.Outlined.EmojiEmotions, tr("โลโก้", "Stickers"), TAB_STICKER),
+                    Triple(Icons.Outlined.TextFields, tr("ข้อความ", "Text"), TAB_TEXT), Triple(Icons.Outlined.Subtitles, tr("ซับ", "Subtitles"), TAB_SUB), Triple(Icons.Outlined.EmojiEmotions, tr("ไอคอน", "Icons"), TAB_STICKER),
                 )
                 if (!shelfOpen) {
                     // folded: a rail of tabs; any of them opens the panel again
@@ -891,7 +910,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                         ToolButton(Icons.Outlined.ChevronLeft, tr("พับเก็บแผง", "Fold panel"), { shelfOpen = false })
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (tab == TAB_STICKER) StickerShelf(::addSticker) else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val media = shelf.filter { it.kind != LIB_SOUND }
                         val sounds = shelf.filter { it.kind == LIB_SOUND }
                         if (tab == TAB_MEDIA && media.isEmpty()) {
@@ -952,9 +971,6 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                             Text(tr("คลิกเพื่อวางที่เส้นเวลา", "Click to place at the playhead"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
                         } else if (tab == TAB_TEXT) {
                             Button(onClick = { addText(textPresets[0]) }, modifier = Modifier.fillMaxWidth()) { Text(tr("+ เพิ่มข้อความ", "+ Add text")) }
-                            Text(tr("ซับไตเติล", "Subtitles"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                            OutlinedButton(onClick = { autoSubOpen = true }, modifier = Modifier.fillMaxWidth()) { Text(tr("ซับอัตโนมัติจากเสียงพูด", "Auto subtitles from speech")) }
-                            TextButton(onClick = ::addSub, modifier = Modifier.fillMaxWidth()) { Text(tr("+ พิมพ์ซับเอง", "+ Type a subtitle")) }
                             Text(tr("แบบสำเร็จรูป", "Styles"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
                             for (pair in textPresets.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 for (p in pair) {
@@ -966,13 +982,13 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                                     ) { img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
                                 }
                             }
-                        } else {
-                            Text(tr("โลโก้โซเชียล", "Social logos"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                            StickerGrid(Stickers.social, art, ::addSticker)
-                            Spacer(Modifier.height(4.dp))
-                            Text(tr("ไอคอน", "Icons"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                            StickerGrid(Stickers.icons, art, ::addSticker)
-                            Text(tr("คลิกเพื่อใส่ เปลี่ยนสีได้ที่แผงขวา", "Click to insert; change its colour on the right"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+                        } else if (tab == TAB_SUB) {
+                            AddButton(Icons.Outlined.Subtitles, tr("ซับอัตโนมัติจากเสียงพูด", "Auto subtitles from speech"), tr("ถอดเสียงพูดในวิดีโอแล้ววางเป็นซับตามเวลาให้", "Turns the speech into timed subtitles")) { autoSubOpen = true }
+                            OutlinedButton(onClick = ::addSub, modifier = Modifier.fillMaxWidth()) { Text(tr("+ พิมพ์ซับเอง", "+ Type a subtitle")) }
+                            if (doc.subs.isNotEmpty()) {
+                                Text(tr("มีซับ ${doc.subs.size} บรรทัด อยู่ที่แถวซับบนไทม์ไลน์ คลิกบรรทัดเพื่อแก้คำ", "${doc.subs.size} lines on the subtitle row of the timeline; click one to fix it"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+                                TextButton(onClick = { saveSrt() }, modifier = Modifier.fillMaxWidth()) { Text(tr("บันทึกเป็นไฟล์ .srt", "Save as .srt")) }
+                            }
                         }
                     }
                 }
@@ -1062,8 +1078,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 }
                 if (selClip != null && selClip.kind == CLIP_VIDEO) {
                     Divider()
-                    if (selClip.hasAudio && !selClip.muted) ToolChip(Icons.Outlined.GraphicEq, tr("แยกเสียง", "Extract audio"), true) { extractSound() }
+                    if (selClip.hasAudio && !selClip.muted && !selClip.curved) ToolChip(Icons.Outlined.GraphicEq, tr("แยกเสียง", "Extract audio"), true) { extractSound() }
                     ToolChip(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background"), true) { removeVideoBackground() }
+                    ToolChip(Icons.Outlined.SwapHoriz, if (selClip.rev == null) tr("เล่นย้อนกลับ", "Reverse") else tr("เลิกย้อนกลับ", "Play forwards"), true) { reverse() }
                 }
                 Spacer(Modifier.weight(1f))
                 ToolButton(Icons.Outlined.SkipPrevious, tr("ไปต้น", "To start"), { seek(0.0) })
@@ -1096,10 +1113,10 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             } + TLane(KIND_MAIN, tr("ปก", "Cover"), 60.dp, doc.clips.mapIndexed { i, c ->
                 TItem(
                     c.id, starts[i], c.length, if (c.kind == CLIP_COLOR) Color(c.color.toInt()) else Palette.video, c.name,
-                    leftRoom = if (c.kind == CLIP_VIDEO) c.inS / c.speed else 0.0,
-                    rightRoom = if (c.kind == CLIP_VIDEO) (c.srcLen - c.outS) / c.speed else 3600.0,
+                    leftRoom = if (c.kind == CLIP_VIDEO) c.roomBefore() else 0.0,
+                    rightRoom = if (c.kind == CLIP_VIDEO) c.roomAfter() else 3600.0,
                     thumb = if (c.kind == CLIP_VIDEO) thumbs[c.src] else if (c.kind == CLIP_IMAGE) images[c.src] else null, muted = c.muted && c.hasAudio,
-                    strip = if (c.kind == CLIP_VIDEO) strips[c.src] else null, srcFrom = c.inS, speed = c.speed,
+                    strip = if (c.kind == CLIP_VIDEO) strips[c.src] else null, srcFrom = c.inS, speed = c.speed, srcOf = if (c.curved) { t -> c.srcAt(t) } else null,
                 )
             }, magnetic = true, onAdd = { addAt = it }, head = coverImg, onHead = { coverOpen = true }) + (0 until aLanes).map { i ->
                 TLane(KIND_AUDIO, tr("เสียง ${i + 1}", "Sound ${i + 1}"), 48.dp, doc.audio.filter { it.lane == i }.map { it.toItem(Palette.audio, peaks[it.src]) })
@@ -1307,20 +1324,6 @@ private fun SoundRow(m: MediaItem, strong: Boolean, modifier: Modifier, onClick:
         Text(m.name, Modifier.weight(1f), style = if (strong) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium, color = if (strong) Palette.text else Palette.textDim, maxLines = 1)
         Gap(6)
         Text(fmtTime(m.length), style = MaterialTheme.typography.labelSmall, color = Palette.textFaint)
-    }
-}
-
-@Composable
-private fun StickerGrid(list: List<Sticker>, art: OverlayArt, onPick: (Sticker) -> Unit) {
-    for (row in list.chunked(4)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (s in row) {
-            val img = remember(s.id) { art.sticker(s.id, s.color) }
-            Box(
-                Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2C33)).clickable { onPick(s) }.padding(12.dp),
-                contentAlignment = Alignment.Center,
-            ) { img?.let { Image(it, s.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
-        }
-        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
     }
 }
 

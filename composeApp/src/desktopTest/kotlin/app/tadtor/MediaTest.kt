@@ -58,7 +58,7 @@ class MediaTest {
         val p = assertNotNull(audioPeaks(song.path, 50))
         assertTrue(p.size in 140..160 && p.max() > .05f, "peaks ${p.size} ${p.max()}")
         // frames come out at the asked size and rate
-        val r = FrameReader(video.path, .5, 1.0, 1f, 320, 180, 10)
+        val r = FrameReader(video.path, .5, 1.0, "PTS-STARTPTS", 320, 180, 10)
         var n = 0
         while (true) { val f = r.next() ?: break; assertEquals(320, f.width); n++ }
         r.close()

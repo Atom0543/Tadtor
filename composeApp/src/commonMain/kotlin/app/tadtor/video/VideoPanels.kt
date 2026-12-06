@@ -34,15 +34,12 @@ import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.focus.onFocusChanged
 import app.tadtor.ALIGN_CENTER
 import app.tadtor.ALIGN_LEFT
 import app.tadtor.ALIGN_RIGHT
 import app.tadtor.ColorRow
-import app.tadtor.Fonts
 import app.tadtor.OverlayArt
 import app.tadtor.TextSpec
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
@@ -83,6 +80,8 @@ import app.tadtor.NumberField
 import app.tadtor.KeyColor
 import app.tadtor.Palette
 import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import app.tadtor.PanelDivider
 import app.tadtor.PanelSection
@@ -150,7 +149,14 @@ fun ClipPanel(
         if (clip.kind == CLIP_COLOR) PanelSection(tr("สีหน้า", "Slide colour")) { ColorRow(clip.color, { c -> onChange { it.copy(color = c) } }) }
     } else {
         PanelSection(tr("ความเร็ว", "Speed")) {
-            NumberField(tr("เท่า", "×"), clip.speed, { v -> onPreview { it.copy(speed = v) } }, { v -> onChange { it.copy(speed = v) } }, Modifier.fillMaxWidth(), suffix = "×", step = .01f, min = .25f, max = 4f, decimals = 2)
+            ChoiceRow("", listOf(tr("คงที่", "Steady"), tr("เส้นโค้ง", "Curve")), if (clip.curved) 1 else 0) { m ->
+                // a new curve starts flat at the clip's speed
+                if (m == 1 && !clip.curved) onChange { c -> c.copy(curve = listOf(0f, .33f, .67f, 1f).map { SpeedPt(it, c.speed) }) }
+                else if (m == 0 && clip.curved) onChange { it.copy(curve = emptyList()) }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (clip.curved) SpeedCurveEditor(clip, onPreview, onChange)
+            else NumberField(tr("เท่า", "×"), clip.speed, { v -> onPreview { it.copy(speed = v) } }, { v -> onChange { it.copy(speed = v) } }, Modifier.fillMaxWidth(), suffix = "×", step = .01f, min = .25f, max = 4f, decimals = 2)
         }
         if (clip.hasAudio) {
             PanelSection(tr("เสียงต้นฉบับ", "Original sound")) {
@@ -201,24 +207,7 @@ fun TextSection(spec: TextSpec, art: OverlayArt, onPreview: (TextSpec) -> Unit, 
                 Text(spec.font, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp), tint = Palette.textDim)
             }
-            DropdownMenu(open, onDismissRequest = { open = false }, containerColor = Palette.raised, modifier = Modifier.heightIn(max = 460.dp)) {
-                for (f in Fonts.faces) {
-                    DropdownMenuItem(
-                        text = {
-                            val img = remember(f.name) { art.text(TextSpec("${f.name}  กขค Abc", f.name, 40f)) }
-                            if (img != null) Image(img, f.name, Modifier.height(22.dp), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
-                            else Text(f.name)
-                        },
-                        onClick = { open = false; onChange(spec.copy(font = f.name)) },
-                    )
-                }
-                PanelDivider()
-                DropdownMenuItem(
-                    text = { Text(tr("เพิ่มฟอนต์ของคุณ (.ttf / .otf)", "Add your own font (.ttf / .otf)"), color = Palette.accent) },
-                    leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = Palette.accent) },
-                    onClick = { open = false; onAddFont() },
-                )
-            }
+            if (open) FontPicker(spec.font, art, { name -> open = false; onChange(spec.copy(font = name)) }, { open = false; onAddFont() }, { open = false })
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -443,6 +432,87 @@ private fun BezierEditor(key: Key, onPreview: ((Key) -> Key) -> Unit, onCommit: 
         for (p in listOf(pt(key.c1x, key.c1y), pt(key.c2x, key.c2y))) {
             drawCircle(Color.White, 6.dp.toPx(), p)
             drawCircle(Palette.accent, 6.dp.toPx(), p, style = Stroke(2f))
+        }
+    }
+}
+
+/** Height on the speed graph (0..1) of speed [v]: 0.1x at the bottom, 1x in the middle, 10x at the top. */
+private fun speedY(v: Float) = (log10(v) + 1f) / 2f
+private fun speedOf(y: Float) = 10f.pow(y * 2f - 1f).coerceIn(SPEED_MIN, SPEED_MAX)
+
+/** How fast the clip plays along its length: drag the points, click empty space to add one. */
+@Composable
+private fun SpeedCurveEditor(clip: VClip, onPreview: ((VClip) -> VClip) -> Unit, onChange: ((VClip) -> VClip) -> Unit) {
+    val now by rememberUpdatedState(clip.curve)
+    // a drag always edits the clip shown now, even after another clip was picked
+    val preview by rememberUpdatedState(onPreview)
+    val change by rememberUpdatedState(onChange)
+    var picked by remember(clip.id) { mutableStateOf(-1) }
+    Canvas(
+        Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(8.dp)).background(Palette.ground)
+            .pointerInput(clip.id) {
+                val pad = 14.dp.toPx()
+                fun unit(o: Offset) = Offset(((o.x - pad) / (size.width - pad * 2)).coerceIn(0f, 1f), (1f - (o.y - pad) / (size.height - pad * 2)).coerceIn(0f, 1f))
+                fun spot(p: SpeedPt) = Offset(pad + p.p * (size.width - pad * 2), pad + (1f - speedY(p.v)) * (size.height - pad * 2))
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    var pts = now
+                    var i = pts.indices.minByOrNull { (spot(pts[it]) - down.position).getDistance() } ?: return@awaitEachGesture
+                    if ((spot(pts[i]) - down.position).getDistance() > 16.dp.toPx()) {
+                        val u = unit(down.position)
+                        val at = pts.indexOfFirst { it.p > u.x }
+                        if (at <= 0) return@awaitEachGesture
+                        pts = pts.toMutableList().apply { add(at, SpeedPt(u.x, speedOf(u.y))) }
+                        i = at
+                        val added = pts
+                        preview { it.copy(curve = added) }
+                    }
+                    picked = i
+                    var moved = pts
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) break
+                        c.consume()
+                        val u = unit(c.position)
+                        // the ends stay at the ends; others stay between their neighbours
+                        val p = if (i == 0) 0f else if (i == pts.size - 1) 1f else u.x.coerceIn(pts[i - 1].p + .01f, pts[i + 1].p - .01f)
+                        moved = pts.toMutableList().also { it[i] = SpeedPt(p, speedOf(u.y)) }
+                        val m = moved
+                        preview { it.copy(curve = m) }
+                    }
+                    val m = moved
+                    change { it.copy(curve = m) }
+                }
+            },
+    ) {
+        val pad = 14.dp.toPx()
+        val w = size.width - pad * 2
+        val h = size.height - pad * 2
+        fun pt(p: Float, v: Float) = Offset(pad + p * w, pad + (1f - speedY(v)) * h)
+        for (v in listOf(.25f, .5f, 1f, 2f, 4f)) drawLine(if (v == 1f) Palette.textFaint else Palette.line, pt(0f, v), pt(1f, v), 1f)
+        val line = Path().apply {
+            moveTo(pt(0f, clip.speedAtP(0f)).x, pt(0f, clip.speedAtP(0f)).y)
+            for (j in 1..80) { val p = j / 80f; val o = pt(p, clip.speedAtP(p)); lineTo(o.x, o.y) }
+        }
+        drawPath(line, Palette.accent, style = Stroke(2.5f))
+        clip.curve.forEachIndexed { j, s ->
+            drawCircle(if (j == picked) Palette.accent else Color.White, 6.dp.toPx(), pt(s.p, s.v))
+            drawCircle(Palette.accent, 6.dp.toPx(), pt(s.p, s.v), style = Stroke(2f))
+        }
+    }
+    Text(tr("เส้นกลาง = ความเร็วปกติ · สูงขึ้นเร็วขึ้น (สุด 10 เท่า) ต่ำลงช้าลง · คลิกที่ว่างเพื่อเพิ่มจุด", "Middle line = normal speed · higher is faster (up to 10x), lower is slower · click empty space to add a point"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(top = 6.dp))
+    val sel = clip.curve.getOrNull(picked)
+    if (sel != null) {
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val set = { v: Float -> { c: VClip -> c.copy(curve = c.curve.mapIndexed { j, s -> if (j == picked) s.copy(v = v.coerceIn(SPEED_MIN, SPEED_MAX)) else s }) } }
+            NumberField(tr("จุดนี้", "Point"), sel.v, { v -> onPreview(set(v)) }, { v -> onChange(set(v)) }, Modifier.weight(1f), suffix = "×", step = .05f, min = SPEED_MIN, max = SPEED_MAX, decimals = 2)
+            if (picked > 0 && picked < clip.curve.size - 1) {
+                Gap(8)
+                val gone = picked
+                ToolButton(Icons.Outlined.Delete, tr("ลบจุดนี้", "Delete this point"), { picked = -1; onChange { c -> c.copy(curve = c.curve.filterIndexed { j, _ -> j != gone }) } })
+            }
         }
     }
 }

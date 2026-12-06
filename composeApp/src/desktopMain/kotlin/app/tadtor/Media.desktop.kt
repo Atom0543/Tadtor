@@ -93,14 +93,14 @@ actual suspend fun audioPeaks(path: String, perSecond: Int): FloatArray? = withC
     }
 }
 
-actual class FrameReader actual constructor(path: String, start: Double, length: Double, speed: Float, private val width: Int, private val height: Int, fps: Int, inputRate: Int) {
+actual class FrameReader actual constructor(path: String, start: Double, length: Double, pts: String, private val width: Int, private val height: Int, fps: Int, inputRate: Int) {
     private val p: Process? = if (ffmpegExe == null) null else ProcessBuilder(
         command(
             "-loglevel", "error",
             args = listOf(
                 *(if (inputRate > 0) arrayOf("-framerate", inputRate.toString()) else emptyArray()),
                 "-ss", start.toString(), "-t", length.toString(), "-i", path,
-                "-vf", "setpts=(PTS-STARTPTS)/$speed,fps=$fps,scale=$width:$height:force_original_aspect_ratio=decrease," +
+                "-vf", "setpts=$pts,fps=$fps,scale=$width:$height:force_original_aspect_ratio=decrease," +
                     "pad=$width:$height:(ow-iw)/2:(oh-ih)/2:color=black@0,format=bgra",
                 "-an", "-f", "rawvideo", "-",
             ),

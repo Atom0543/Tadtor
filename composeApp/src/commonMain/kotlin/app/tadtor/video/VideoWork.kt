@@ -43,6 +43,9 @@ import app.tadtor.sec
 import app.tadtor.X264_ARGS
 import app.tadtor.h264Args
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.io.files.Path
@@ -69,7 +72,7 @@ fun VideoDoc.mixParts(projectId: String, inputs: MutableList<String>): List<MixP
         val path = Store.assetPath(projectId, c.src)
         var n = inputs.indexOf(path)
         if (n < 0) { inputs += path; n = inputs.size - 1 }
-        MixPart(n, c.inS, c.outS, starts[i], c.volume, 0.0, 0.0, c.speed)
+        c.soundPart(n, starts[i])
     }
     val floating = overlays.filter { it.kind == OV_VIDEO && it.hasAudio }.map { o ->
         val path = Store.assetPath(projectId, o.src)
@@ -225,7 +228,7 @@ private suspend fun layeredExport(
         if (c.kind == CLIP_VIDEO) {
             args += listOf("-ss", sec(c.inS), "-t", sec(c.outS - c.inS), "-i", Store.assetPath(projectId, c.src))
             // exactly its share of frames: a short source is held on its last frame
-            g.append("[$inputs:v]setpts=(PTS-STARTPTS)/${c.speed},fps=$fps,$fit,pad=$w:$h:(ow-iw)/2:(oh-ih)/2:color=$bg,setsar=1,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=$n[m$i];")
+            g.append("[$inputs:v]setpts=${c.ptsExpr(c.inS)},fps=$fps,$fit,pad=$w:$h:(ow-iw)/2:(oh-ih)/2:color=$bg,setsar=1,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=$n[m$i];")
             inputs++
         } else if (c.kind == CLIP_IMAGE) {
             args += listOf("-loop", "1", "-framerate", "$fps", "-i", Store.assetPath(projectId, c.src))
@@ -367,7 +370,7 @@ suspend fun renderStill(doc: VideoDoc, projectId: String, t: Double, short: Int,
     val (w, h) = doc.frameSize(short)
     val at = doc.clipAt(t)
     val clip = at?.first
-    val video = if (clip != null && clip.kind == CLIP_VIDEO) clipFrame(projectId, clip, clip.inS + (t - at.second) * clip.speed, w, h) else null
+    val video = if (clip != null && clip.kind == CLIP_VIDEO) clipFrame(projectId, clip, clip.srcAt(t - at.second), w, h) else null
     val picture = if (clip != null && clip.kind == CLIP_IMAGE) images[clip.src] else video
     val floats = doc.overlays.filter { it.kind == OV_VIDEO && t >= it.at && t < it.end }.mapNotNull { o ->
         val (ow, oh) = o.decodeSize(max(w, h))
@@ -457,8 +460,8 @@ fun createVideoProject(name: String, aspect: Int, rw: Int = 16, rh: Int = 9): Pr
 
 /** Frames of main clip [c] from source second [from] to its end, from its cut-out frames when it has them. */
 fun clipReader(projectId: String, c: VClip, from: Double, w: Int, h: Int, fps: Int): FrameReader =
-    if (c.cutout.isNotEmpty()) FrameReader(Store.assetPath(projectId, "${c.cutout}/%05d.png"), from - c.cutFrom, c.outS - from, c.speed, w, h, fps, c.cutFps)
-    else FrameReader(Store.assetPath(projectId, c.src), from, c.outS - from, c.speed, w, h, fps)
+    if (c.cutout.isNotEmpty()) FrameReader(Store.assetPath(projectId, "${c.cutout}/%05d.png"), from - c.cutFrom, c.outS - from, c.ptsExpr(from), w, h, fps, c.cutFps)
+    else FrameReader(Store.assetPath(projectId, c.src), from, c.outS - from, c.ptsExpr(from), w, h, fps)
 
 /** One frame of main clip [c] at source second [t]. */
 fun clipFrame(projectId: String, c: VClip, t: Double, w: Int, h: Int): ImageBitmap? {
@@ -483,7 +486,7 @@ suspend fun cutoutClip(projectId: String, c: VClip, fps: Int, model: String, pro
     val folder = "cut_${newId()}"
     SystemFileSystem.createDirectories(Path(Store.assetPath(projectId, folder)))
     val total = max(1, ((c.outS - c.inS) * fps).roundToInt())
-    val reader = FrameReader(Store.assetPath(projectId, c.src), c.inS, c.outS - c.inS, 1f, w, h, fps)
+    val reader = FrameReader(Store.assetPath(projectId, c.src), c.inS, c.outS - c.inS, "PTS-STARTPTS", w, h, fps)
     try {
         var n = 0
         while (true) {
@@ -508,6 +511,53 @@ suspend fun cutoutClip(projectId: String, c: VClip, fps: Int, model: String, pro
     c.copy(cutout = folder, cutFrom = c.inS, cutFps = fps)
 }
 
+/**
+ * Video clip [c] playing backwards: its trimmed part, picture and sound, written reversed into a new file of
+ * the project. ffmpeg reverses a piece at a time (one second each), so memory stays small whatever the length.
+ * A reversed clip turns back into the original part of the original file. [progress] gets 0..1.
+ */
+suspend fun reverseClip(projectId: String, c: VClip, progress: (Float) -> Unit): VClip? = withContext(Dispatchers.Default) {
+    val r = c.rev
+    if (r != null) return@withContext c.copy(src = r.src, inS = r.to - c.outS, outS = r.to - c.inS, srcLen = r.srcLen, rev = null, cutout = "")
+    val src = Store.assetPath(projectId, c.src)
+    val len = c.outS - c.inS
+    val name = "rev_${newId()}"
+    val tmp = Store.assetPath(projectId, name)
+    SystemFileSystem.createDirectories(Path(tmp))
+    try {
+        // whole seconds; the last piece also takes what is left over, so none is shorter than a frame
+        val count = max(1, kotlin.math.floor(len + 1e-6).toInt())
+        var done = 0
+        val chip = h264Args()
+        suspend fun piece(j: Int): String? {
+            val at = c.inS + j
+            val d = if (j == count - 1) c.outS - at else 1.0
+            fun args(enc: List<String>) = listOf("-ss", sec(at), "-t", sec(d), "-i", src, "-an", "-vf", "reverse") + enc + listOf("-g", "30", "p$j.mp4")
+            val err = runFfmpeg(args(chip), tmp)
+            return if (err != null && chip != X264_ARGS) runFfmpeg(args(X264_ARGS), tmp) else err
+        }
+        // two pieces at a time: the processor is busy and memory stays at two seconds of frames
+        for (pair in (0 until count).chunked(2)) {
+            coroutineContext.ensureActive()
+            val errs = coroutineScope { pair.map { j -> async { piece(j) } }.awaitAll() }
+            if (errs.any { it != null }) return@withContext null
+            done += pair.size
+            progress(.95f * done / count)
+        }
+        // the last second first
+        Store.writeBytes(Path(tmp, "list.txt"), (count - 1 downTo 0).joinToString("\n") { "file 'p$it.mp4'" }.encodeToByteArray())
+        val out = Store.assetPath(projectId, "$name.mp4")
+        val sound = if (c.hasAudio) listOf("-ss", sec(c.inS), "-t", sec(len), "-i", src) else emptyList()
+        val map = if (c.hasAudio) listOf("-map", "0:v", "-map", "1:a", "-af", "areverse", "-c:a", "aac", "-b:a", "192k") else listOf("-map", "0:v")
+        val err = runFfmpeg(listOf("-f", "concat", "-safe", "0", "-i", "list.txt") + sound + map + listOf("-c:v", "copy", "-movflags", "+faststart", out), tmp)
+        if (err != null) return@withContext null
+        progress(1f)
+        c.copy(src = "$name.mp4", inS = 0.0, outS = len, srcLen = len, rev = Rev(c.src, c.inS, c.outS, c.srcLen), cutout = "")
+    } finally {
+        runCatching { deleteRecursively(Path(tmp)) }
+    }
+}
+
 /** Pixel size to decode floating video [o] at: its shape, the longer side [side], even numbers. */
 fun Overlay.decodeSize(side: Int): Pair<Int, Int> {
     val k = keys.first()
@@ -518,7 +568,7 @@ fun Overlay.decodeSize(side: Int): Pair<Int, Int> {
 /** Frames of floating video [o] from [from] seconds into it until its end. */
 fun overlayReader(projectId: String, o: Overlay, from: Double, side: Int, fps: Int): FrameReader {
     val (w, h) = o.decodeSize(side)
-    return FrameReader(Store.assetPath(projectId, o.src), o.inS + from, o.length - from, 1f, w, h, fps)
+    return FrameReader(Store.assetPath(projectId, o.src), o.inS + from, o.length - from, "PTS-STARTPTS", w, h, fps)
 }
 
 /** A main clip's reader opened ahead of time, its first frame already decoded. */

@@ -58,12 +58,16 @@ class TItem(
     val peaksPerSec: Int = 0,
     val srcFrom: Double = 0.0,
     val speed: Float = 1f,
+    // when the speed changes along the block: its source second this many seconds in, instead of [srcFrom] and [speed]
+    val srcOf: ((Double) -> Double)? = null,
     val thumb: ImageBitmap? = null,
     val strip: Strip? = null,
     val muted: Boolean = false,
     val marks: List<Double> = emptyList(),
     val gain: List<Pair<Double, Float>> = emptyList(),
-)
+) {
+    fun src(t: Double) = srcOf?.invoke(t) ?: (srcFrom + t * speed)
+}
 
 /** Turns a point on the timeline (its own coordinates) into a second and a row index, for dropping things on it; null off the rows. */
 class TimelineProbe {
@@ -317,7 +321,7 @@ fun Timeline(
                                 var tx = bx
                                 while (tx < bx + w) {
                                     // along a video, each tile shows the moment under its middle
-                                    val pic = if (tx + tw < labelW || tx > size.width) null else it.strip?.at(it.srcFrom + (tx + tw / 2 - bx) / pps * it.speed) ?: th
+                                    val pic = if (tx + tw < labelW || tx > size.width) null else it.strip?.at(it.src(((tx + tw / 2 - bx) / pps).toDouble())) ?: th
                                     if (pic != null) drawImage(pic, IntOffset.Zero, IntSize(pic.width, pic.height), IntOffset(tx.roundToInt(), y.roundToInt()), IntSize(tw.roundToInt(), ih.roundToInt()), alpha = .8f)
                                     tx += tw
                                 }
@@ -328,7 +332,7 @@ fun Timeline(
                                 val amp = ih * if (th != null) .2f else .4f
                                 var px = max(bx, labelW)
                                 while (px < min(bx + w, size.width)) {
-                                    val src = it.srcFrom + (px - bx) / pps * it.speed
+                                    val src = it.src(((px - bx) / pps).toDouble())
                                     val v = pk.getOrElse((src * it.peaksPerSec).toInt()) { 0f }
                                     drawLine(Color.White.copy(alpha = .75f), Offset(px, mid - v * amp), Offset(px, mid + v * amp), 1f)
                                     px += 2f

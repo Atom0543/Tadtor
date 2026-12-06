@@ -186,7 +186,10 @@ private fun timeline(d: VideoDoc, meta: ProjectMeta): JsonObject {
                 add(buildJsonObject {
                     put("id", c.id); put("kind", if (c.kind == CLIP_VIDEO) "video" else if (c.kind == CLIP_IMAGE) "picture" else "colour")
                     put("name", c.name); put("start", r1(starts[i])); put("length", r1(c.length))
-                    if (c.kind == CLIP_VIDEO) { put("in", r1(c.inS)); put("out", r1(c.outS)); put("source_length", r1(c.srcLen)); put("speed", c.speed); put("volume", c.volume); put("muted", c.muted) }
+                    if (c.kind == CLIP_VIDEO) { put("in", r1(c.inS)); put("out", r1(c.outS)); put("source_length", r1(c.srcLen)); put("speed", c.speed); put("volume", c.volume); put("muted", c.muted)
+                        if (c.curved) put("speed_curve", buildJsonArray { for (s in c.curve) add(buildJsonObject { put("along", s.p); put("speed", s.v) }) })
+                        if (c.rev != null) put("reversed", true)
+                    }
                 })
             }
         }
@@ -328,9 +331,7 @@ suspend fun callTool(name: String, args: JsonObject, scope: CoroutineScope): Too
         val main = d.clipAt(t) ?: return ToolResult("No main clip at that second", failed = true)
         val (c, s) = main
         if (t - s <= .05 || s + c.length - t <= .05) return ToolResult("Too close to the clip's edge", failed = true)
-        val cut = c.inS + (t - s) * c.speed
-        val right = if (c.kind == CLIP_VIDEO) c.copy(id = app.tadtor.audio.newId(), inS = cut) else c.copy(id = app.tadtor.audio.newId(), outS = c.outS - (t - s))
-        val left = if (c.kind == CLIP_VIDEO) c.copy(outS = cut) else c.copy(outS = t - s)
+        val (left, right) = if (c.kind == CLIP_VIDEO) c.cutAt(t - s, app.tadtor.audio.newId()) else c.copy(outS = t - s) to c.copy(id = app.tadtor.audio.newId(), outS = c.outS - (t - s))
         link.commit(d.copy(clips = d.clips.flatMap { if (it.id == c.id) listOf(left, right) else listOf(it) }))
         return ToolResult("Split; the right part is ${right.id}")
     }

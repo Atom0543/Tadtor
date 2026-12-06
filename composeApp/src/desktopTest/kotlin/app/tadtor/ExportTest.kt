@@ -22,6 +22,12 @@ import app.tadtor.video.OV_VIDEO
 import app.tadtor.video.renderStill
 import app.tadtor.video.ratioSize
 import app.tadtor.video.shapeFor
+import app.tadtor.video.SpeedPt
+import app.tadtor.video.reverseClip
+import app.tadtor.video.srcAt
+import app.tadtor.video.timeAt
+import app.tadtor.video.cutAt
+import app.tadtor.video.trimmedBy
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import kotlin.test.Test
@@ -120,6 +126,86 @@ class ExportTest {
         assertTrue(strip.frames.size >= 6, "${strip.frames.size} frames")
         fun bright(t: Double) = (strip.at(t).toAwtImage().getRGB(48, 27) and 0xFF) / 255f
         assertTrue(bright(.5) < .2f && bright(3.5) > .8f, "${bright(.5)} ${bright(3.5)}")
+    }
+
+    @Test
+    fun reverseAndSpeedCurve() = runBlocking {
+        ffmpegExe = assertNotNull(findFfmpeg(""))
+        val strip = File("build/screens/strip-src.mp4")
+        if (!strip.exists()) filmStripFollowsTheVideo()
+        val meta = Store.createProject(TYPE_VIDEO, "ย้อน")
+        val bw = Store.importAsset(meta.id, strip.path)
+        // black then white, backwards: white first, black last
+        val fwd = VClip("r", bw, "r", CLIP_VIDEO, .5, 3.5, 4.0)
+        val back = assertNotNull(reverseClip(meta.id, fwd) {})
+        assertEquals(3.0, back.length, 1e-9)
+        fun bright(c: VClip, t: Double) = (assertNotNull(videoFrame(Store.assetPath(meta.id, c.src), c.srcAt(t), 64, 36)).toAwtImage().getRGB(32, 18) and 0xFF) / 255f
+        assertTrue(bright(back, .1) > .8f && bright(back, 2.9) < .2f, "${bright(back, .1)} ${bright(back, 2.9)}")
+        // and back again to the same part of the same file
+        val again = assertNotNull(reverseClip(meta.id, back) {})
+        assertEquals(bw, again.src)
+        assertEquals(.5, again.inS, 1e-9)
+        assertEquals(3.5, again.outS, 1e-9)
+
+        // 1x speeding up to 3x over 4 source seconds: ln(3)/0.5 seconds long
+        val src = File("build/screens/export-src.mp4")
+        if (!src.exists()) assertNull(runFfmpeg(listOf("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "6", "-pix_fmt", "yuv420p", "-shortest", src.path)))
+        val a = Store.importAsset(meta.id, src.path)
+        val ramp = VClip("c", a, "c", CLIP_VIDEO, 1.0, 5.0, 6.0, hasAudio = true, curve = listOf(SpeedPt(0f, 1f), SpeedPt(1f, 3f)))
+        assertEquals(kotlin.math.ln(3.0) / .5, ramp.length, 1e-6)
+        for (t in listOf(0.0, .4, 1.3, ramp.length)) assertEquals(t, ramp.timeAt(ramp.srcAt(t)), 1e-6)
+        // cutting keeps the speed going: the two halves are as long as the whole
+        val (l, r) = ramp.cutAt(1.0, "c2")
+        assertEquals(ramp.length, l.length + r.length, 1e-4)
+        // trimming keeps the dragged edge where it was let go, both ways
+        assertEquals(ramp.length - .5, ramp.trimmedBy(.3, -.2).length, 1e-4)
+        assertEquals(ramp.length + .5, ramp.trimmedBy(-.2, .3).length, 1e-4)
+        // a clip that does not end on a whole second reverses too
+        assertEquals(3.01, assertNotNull(reverseClip(meta.id, VClip("o", a, "o", CLIP_VIDEO, 1.0, 4.01, 6.0, hasAudio = true)) {}).length, 1e-9)
+        // speeding up, and slow-fast-slow (it slows down too)
+        val wave = ramp.copy(curve = listOf(SpeedPt(0f, 3f), SpeedPt(.5f, .5f), SpeedPt(1f, 2f)))
+        var frames = 0
+        for ((name, clip) in listOf("up" to ramp, "wave" to wave)) {
+            val doc = VideoDoc(aspect = ASPECT_16_9, fps = 30, clips = listOf(clip))
+            val out = File("build/screens/export-curve-$name.mp4").absolutePath
+            assertNull(exportVideo(doc, meta.id, out, 720, 30, emptyMap()) {})
+            val (n, vlen, alen) = measure(out)
+            frames = n
+            assertTrue(kotlin.math.abs(kotlin.math.round(clip.length * 30).toInt() - n) <= 1, "$name: $n frames for ${clip.length} s")
+            assertEquals(vlen, alen, .1)
+            // each exported moment shows the source second the curve says
+            // (within a source frame: the fps filter takes the nearest one)
+            for (t in listOf(.3, 1.2, clip.length - .2)) {
+                // just before t: reading from a frame's own time gives the next one
+                val got = assertNotNull(videoFrame(out, t - .001, 320, 180)).toAwtImage()
+                val diffs = (-3..3).map { k ->
+                    val want = assertNotNull(videoFrame(src.path, clip.srcAt(t) + k / 30.0, 320, 180)).toAwtImage()
+                    var diff = 0L
+                    for (y in 0 until 180 step 6) for (x in 0 until 320 step 6) diff += kotlin.math.abs((got.getRGB(x, y) and 0xFF) - (want.getRGB(x, y) and 0xFF))
+                    diff / (30.0 * 54)
+                }
+                val best = diffs.indices.minBy { diffs[it] } - 3
+                assertTrue(kotlin.math.abs(best) <= 1 && diffs[best + 3] < 12, "$name at $t: $diffs")
+            }
+        }
+        // the drawn path times it the same way
+        val drawnOut = File("build/screens/export-curve-drawn.mp4").absolutePath
+        val drawn = VideoDoc(aspect = ASPECT_16_9, fps = 30, clips = listOf(wave), overlays = listOf(Overlay("v", a, "v", 0.0, .5, listOf(Key(0.0, 1700f, 900f, 160f, 90f)), kind = OV_VIDEO, srcLen = 6.0)))
+        assertNull(exportVideo(drawn, meta.id, drawnOut, 720, 30, emptyMap()) {})
+        assertEquals(frames, measure(drawnOut).first)
+        Store.deleteProject(meta.id)
+    }
+
+    @Test
+    fun manyIconsAndFonts() = runBlocking {
+        Stickers.load()
+        assertTrue(Stickers.icons.size > 3000 && Stickers.brands.size > 3000, "${Stickers.icons.size} ${Stickers.brands.size}")
+        // the ones older projects use are still there
+        for (id in listOf("si_youtube", "si_line", "si_linkedin", "ms_favorite", "ms_star")) assertNotNull(Stickers.render(id, 0xFFFFFFFF, 64), id)
+        Fonts.install()
+        assertTrue(Fonts.faces.size > 100, "${Fonts.faces.size} fonts")
+        assertTrue(Fonts.faces.count { it.script == FONT_THAI } >= 30)
+        assertEquals("Anuphan", Fonts.faces.first().name)
     }
 
     @Test

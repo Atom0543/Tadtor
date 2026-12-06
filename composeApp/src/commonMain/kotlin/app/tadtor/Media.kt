@@ -47,11 +47,11 @@ expect suspend fun probeMedia(path: String): MediaInfo?
 expect suspend fun audioPeaks(path: String, perSecond: Int): FloatArray?
 
 /**
- * Decoded pictures of [path] from source second [start] for [length] source seconds, played at [speed],
+ * Decoded pictures of [path] from source second [start] for [length] source seconds, timed by [pts] (an ffmpeg setpts expression),
  * fitted inside [width]x[height] (clear around it), [fps] per second. [next] gives null at the end.
  * With [inputRate] above 0, [path] is a numbered PNG sequence (%05d) at that rate, transparency kept.
  */
-expect class FrameReader(path: String, start: Double, length: Double, speed: Float, width: Int, height: Int, fps: Int, inputRate: Int = 0) {
+expect class FrameReader(path: String, start: Double, length: Double, pts: String, width: Int, height: Int, fps: Int, inputRate: Int = 0) {
     fun next(): ImageBitmap?
     fun close()
 }
@@ -85,7 +85,7 @@ expect suspend fun videoStrip(path: String, length: Double, w: Int, h: Int, coun
 
 /** One picture at source second [t], fitted inside [w]x[h]. */
 fun videoFrame(path: String, t: Double, w: Int, h: Int): ImageBitmap? {
-    val r = FrameReader(path, t, 0.5, 1f, w, h, 30)
+    val r = FrameReader(path, t, 0.5, "PTS-STARTPTS", w, h, 30)
     try {
         return r.next()
     } finally {

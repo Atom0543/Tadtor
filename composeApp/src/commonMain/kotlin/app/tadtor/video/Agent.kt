@@ -85,12 +85,14 @@ private fun obj(vararg props: Pair<String, JsonObject>, required: List<String> =
 private fun p(type: String, description: String) = buildJsonObject { put("type", type); put("description", description) }
 private fun arr(items: JsonObject, description: String) = buildJsonObject { put("type", "array"); put("description", description); put("items", items) }
 
+private const val SHAPE_HELP = "\"16:9\" (default), \"9:16\", \"1:1\", any W:H such as \"4:5\" or \"21:9\", or \"source\" to take the shape of the first video added"
+
 /** The tools an AI helper gets. Times are timeline seconds; positions and sizes are canvas pixels (the frame at 1080 on its short side). */
 val agentTools = listOf(
     ToolDef("list_projects", "List the user's Tadtor projects (video, audio, image) with their ids.", obj()),
     ToolDef(
         "create_video_project", "Create a new empty video project and open it in the editor.",
-        obj("name" to p("string", "Project name"), "aspect" to p("string", "\"16:9\" (default), \"9:16\" or \"1:1\""), required = listOf("name")),
+        obj("name" to p("string", "Project name"), "aspect" to p("string", SHAPE_HELP), required = listOf("name")),
     ),
     ToolDef("open_project", "Open a video project in the editor so it can be edited. Editing tools work on the open project.", obj("id" to p("string", "Project id from list_projects"), required = listOf("id"))),
     ToolDef(
@@ -149,10 +151,11 @@ val agentTools = listOf(
     ),
     ToolDef("save_srt", "Save the subtitles as an .srt file.", obj("path" to p("string", "Absolute path ending in .srt"), required = listOf("path"))),
     ToolDef("render_frame", "See the finished picture at a timeline second, as a PNG (also moves the editor's playhead there).", obj("at" to p("number", "Timeline second"), required = listOf("at"))),
+    ToolDef("set_shape", "Change the open project's frame shape. Things on top keep their place relative to the frame.", obj("aspect" to p("string", SHAPE_HELP), required = listOf("aspect"))),
     ToolDef("undo", "Undo the last change (the person can also press undo in the app).", obj()),
     ToolDef(
         "export_video", "Start exporting the open project to an MP4 file (subtitles burned in). Runs in the background: poll export_status.",
-        obj("path" to p("string", "Absolute path ending in .mp4"), "height" to p("number", "720 or 1080 (default)"), required = listOf("path")),
+        obj("path" to p("string", "Absolute path ending in .mp4"), "height" to p("number", "Pixels on the short side: 720, 1080 (default), 1440 (2K) or 2160 (4K)"), required = listOf("path")),
     ),
     ToolDef("export_status", "Progress or result of export_video.", obj()),
 )
@@ -176,7 +179,7 @@ private fun timeline(d: VideoDoc, meta: ProjectMeta): JsonObject {
     val starts = d.starts()
     return buildJsonObject {
         put("project", meta.name); put("id", meta.id)
-        put("aspect", if (d.aspect == ASPECT_9_16) "9:16" else if (d.aspect == ASPECT_1_1) "1:1" else "16:9")
+        put("aspect", d.shapeName)
         put("canvas", "${d.canvas.first}x${d.canvas.second}"); put("length", r1(d.length))
         putJsonArray("main_clips") {
             d.clips.forEachIndexed { i, c ->
@@ -215,8 +218,8 @@ suspend fun callTool(name: String, args: JsonObject, scope: CoroutineScope): Too
     }
     if (name == "create_video_project" || name == "open_project") {
         val meta = if (name == "create_video_project") {
-            val a = args.str("aspect")
-            createVideoProject(args.str("name") ?: "Video", if (a == "9:16") ASPECT_9_16 else if (a == "1:1") ASPECT_1_1 else ASPECT_16_9)
+            val (a, rw, rh) = parseShape(args.str("aspect"))
+            createVideoProject(args.str("name") ?: "Video", a, rw, rh)
         } else Store.listProjects().firstOrNull { it.id == args.str("id") } ?: return ToolResult("No project with that id", failed = true)
         if (meta.type != TYPE_VIDEO) return ToolResult("Only video projects can be edited here", failed = true)
         Agent.openProject(meta)
@@ -231,6 +234,11 @@ suspend fun callTool(name: String, args: JsonObject, scope: CoroutineScope): Too
     val link = Agent.link ?: return ToolResult("No video project is open. Use open_project or create_video_project first.", failed = true)
     val d = link.doc()
     if (name == "get_timeline") return ToolResult(timeline(d, link.meta).toString())
+    if (name == "set_shape") {
+        val (a, rw, rh) = parseShape(args.str("aspect"))
+        link.commit(d.reshaped(a, rw, rh))
+        return ToolResult("Shape is now ${link.doc().shapeName}")
+    }
     if (name == "undo") { link.undo(); return ToolResult("Undone") }
     if (name == "import_media") {
         val paths = args.list("paths").map { it.jsonPrimitive.content }
@@ -392,7 +400,8 @@ suspend fun callTool(name: String, args: JsonObject, scope: CoroutineScope): Too
     if (name == "export_video") {
         val path = args.str("path") ?: return ToolResult("path is needed", failed = true)
         if (Agent.exportProgress >= 0) return ToolResult("An export is already running")
-        val h = if ((args.num("height") ?: 1080.0) <= 720.0) 720 else 1080
+        val want = args.num("height") ?: 1080.0
+        val h = EXPORT_SHORT.minBy { kotlin.math.abs(it - want) }
         Agent.exportProgress = 0f
         Agent.exportResult = ""
         val images = link.images()

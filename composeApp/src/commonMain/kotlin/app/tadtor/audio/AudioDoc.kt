@@ -107,7 +107,7 @@ fun List<AudioClip>.mixParts(projectId: String, inputs: MutableList<String>): Li
 }
 
 fun AudioClip.toItem(color: Color, peaks: FloatArray?) =
-    TItem(id, at, length, color, name, leftRoom = inS / speed, rightRoom = (srcLen - outS) / speed, peaks = peaks, peaksPerSec = PEAKS_PER_SEC, peaksFrom = inS, speed = speed, muted = muted,
+    TItem(id, at, length, color, name, leftRoom = inS / speed, rightRoom = (srcLen - outS) / speed, peaks = peaks, peaksPerSec = PEAKS_PER_SEC, srcFrom = inS, speed = speed, muted = muted,
         marks = vol.map { volT(it) }.filter { it >= 0 && it <= length }, gain = vol.map { volT(it) to it.v })
 
 const val PEAKS_PER_SEC = 50

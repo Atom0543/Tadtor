@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
 /**
  * A block on a timeline lane, in timeline seconds. [leftRoom]/[rightRoom] say how far each edge may be
  * pulled outwards (the rest of the source). [peaks] draw a waveform: [peaksPerSec] values per source
- * second, [peaksFrom] the source second at the block's start. [marks] are keyframe times from the start.
+ * second, [srcFrom] the source second at the block's start. A video block shows [strip] (its pictures along it), else [thumb]. [marks] are keyframe times from the start.
  * [gain] (seconds from the start, volume 0..2) draws a volume line across the block.
  */
 class TItem(
@@ -56,9 +56,10 @@ class TItem(
     val rightRoom: Double,
     val peaks: FloatArray? = null,
     val peaksPerSec: Int = 0,
-    val peaksFrom: Double = 0.0,
+    val srcFrom: Double = 0.0,
     val speed: Float = 1f,
     val thumb: ImageBitmap? = null,
+    val strip: Strip? = null,
     val muted: Boolean = false,
     val marks: List<Double> = emptyList(),
     val gain: List<Pair<Double, Float>> = emptyList(),
@@ -310,12 +311,14 @@ fun Timeline(
                         val bx = if (ghostX != null) ghostX - w / 2 else x
                         drawRoundRect(it.color.copy(alpha = if (it.muted) .25f else .55f), Offset(bx, y), Size(w, ih), CornerRadius(6f))
                         clipRect(bx, y, bx + w, y + ih) {
-                            val th = it.thumb
+                            val th = it.strip?.frames?.first() ?: it.thumb
                             if (th != null) {
                                 val tw = ih * th.width / th.height
                                 var tx = bx
                                 while (tx < bx + w) {
-                                    drawImage(th, IntOffset.Zero, IntSize(th.width, th.height), IntOffset(tx.roundToInt(), y.roundToInt()), IntSize(tw.roundToInt(), ih.roundToInt()), alpha = .8f)
+                                    // along a video, each tile shows the moment under its middle
+                                    val pic = if (tx + tw < labelW || tx > size.width) null else it.strip?.at(it.srcFrom + (tx + tw / 2 - bx) / pps * it.speed) ?: th
+                                    if (pic != null) drawImage(pic, IntOffset.Zero, IntSize(pic.width, pic.height), IntOffset(tx.roundToInt(), y.roundToInt()), IntSize(tw.roundToInt(), ih.roundToInt()), alpha = .8f)
                                     tx += tw
                                 }
                             }
@@ -325,7 +328,7 @@ fun Timeline(
                                 val amp = ih * if (th != null) .2f else .4f
                                 var px = max(bx, labelW)
                                 while (px < min(bx + w, size.width)) {
-                                    val src = it.peaksFrom + (px - bx) / pps * it.speed
+                                    val src = it.srcFrom + (px - bx) / pps * it.speed
                                     val v = pk.getOrElse((src * it.peaksPerSec).toInt()) { 0f }
                                     drawLine(Color.White.copy(alpha = .75f), Offset(px, mid - v * amp), Offset(px, mid + v * amp), 1f)
                                     px += 2f

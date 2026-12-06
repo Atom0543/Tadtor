@@ -20,11 +20,42 @@ import kotlin.math.roundToInt
 const val ASPECT_16_9 = 0
 const val ASPECT_9_16 = 1
 const val ASPECT_1_1 = 2
+// any shape, [VideoDoc.ratioW]:[VideoDoc.ratioH]
+const val ASPECT_CUSTOM = 3
+// takes the shape of the first video put in the video row; 16:9 until then
+const val ASPECT_SOURCE = 4
 
 /** Frame size for an aspect at a resolution given by its short side (720, 1080). */
 fun frameSize(aspect: Int, short: Int): Pair<Int, Int> {
     val long = short * 16 / 9
     return if (aspect == ASPECT_9_16) short to long else if (aspect == ASPECT_1_1) short to short else long to short
+}
+
+/** The project shape for a [w]x[h] picture: a named shape when it is one (or within 1%), else its own reduced ratio. */
+fun shapeFor(w: Int, h: Int): Triple<Int, Int, Int> {
+    val r = w.toFloat() / h.coerceAtLeast(1)
+    if (kotlin.math.abs(r - 16f / 9f) < .016f) return Triple(ASPECT_16_9, 16, 9)
+    if (kotlin.math.abs(r - 9f / 16f) < .006f) return Triple(ASPECT_9_16, 9, 16)
+    if (kotlin.math.abs(r - 1f) < .01f) return Triple(ASPECT_1_1, 1, 1)
+    var a = w
+    var b = h
+    while (b != 0) { val t = a % b; a = b; b = t }
+    val g = a.coerceAtLeast(1)
+    return Triple(ASPECT_CUSTOM, w / g, h / g)
+}
+
+/** A shape written as "16:9", "W:H" or "source" (anything else is 16:9): its aspect code and ratio. */
+fun parseShape(s: String?): Triple<Int, Int, Int> {
+    if (s == "source") return Triple(ASPECT_SOURCE, 16, 9)
+    val parts = s?.split(":")?.mapNotNull { it.trim().toIntOrNull() }
+    if (parts == null || parts.size != 2 || parts[0] <= 0 || parts[1] <= 0) return Triple(ASPECT_16_9, 16, 9)
+    return shapeFor(parts[0], parts[1])
+}
+
+/** Frame size for shape [rw]:[rh] (kept within 1:4 and 4:1) with [short] pixels on its short side, even numbers. */
+fun ratioSize(rw: Int, rh: Int, short: Int): Pair<Int, Int> {
+    val r = (rw.toFloat() / rh.coerceAtLeast(1)).coerceIn(.25f, 4f)
+    return if (r >= 1f) ((short * r).roundToInt() / 2 * 2) to short else short to ((short / r).roundToInt() / 2 * 2)
 }
 
 const val CLIP_VIDEO = 0
@@ -151,6 +182,9 @@ data class MediaItem(val src: String, val name: String, val kind: Int, val lengt
 @Serializable
 data class VideoDoc(
     val aspect: Int = ASPECT_16_9,
+    // the shape when [aspect] is [ASPECT_CUSTOM]
+    val ratioW: Int = 16,
+    val ratioH: Int = 9,
     val fps: Int = 30,
     val clips: List<VClip> = emptyList(),
     val overlays: List<Overlay> = emptyList(),
@@ -179,7 +213,28 @@ data class VideoDoc(
     fun shelve(items: List<MediaItem>) = copy(library = (library + items).distinctBy { it.kind to it.src })
 
     /** Canvas size: the frame at 1080. */
-    val canvas get() = frameSize(aspect, 1080)
+    val canvas get() = frameSize(1080)
+
+    /** Frame size of this project with [short] pixels on its short side. */
+    fun frameSize(short: Int): Pair<Int, Int> =
+        if (aspect == ASPECT_CUSTOM) ratioSize(ratioW, ratioH, short) else frameSize(if (aspect == ASPECT_SOURCE) ASPECT_16_9 else aspect, short)
+
+    /** The shape as people write it: 16:9, 9:16, 1:1 or its own W:H. */
+    val shapeName get() = if (aspect == ASPECT_9_16) "9:16" else if (aspect == ASPECT_1_1) "1:1" else if (aspect == ASPECT_CUSTOM) "$ratioW:$ratioH" else "16:9"
+
+    /**
+     * This project in shape [a] ([rw]:[rh] for [ASPECT_CUSTOM]). Things on top keep their place relative to the
+     * frame (a logo in the corner stays in the corner) and their size.
+     */
+    fun reshaped(a: Int, rw: Int, rh: Int): VideoDoc {
+        val (ow, oh) = canvas
+        val next = copy(aspect = a, ratioW = rw, ratioH = rh)
+        val (nw, nh) = next.canvas
+        if (ow == nw && oh == nh) return next
+        val sx = nw.toFloat() / ow
+        val sy = nh.toFloat() / oh
+        return next.copy(overlays = overlays.map { o -> o.copy(keys = o.keys.map { k -> k.copy(x = k.x * sx, y = k.y * sy) }, draft = o.draft?.let { k -> k.copy(x = k.x * sx, y = k.y * sy) }) })
+    }
     val mainLength get() = clips.sumOf { it.length }
     val length get() = maxOf(mainLength, overlays.maxOfOrNull { it.end } ?: 0.0, audio.maxOfOrNull { it.end } ?: 0.0)
 

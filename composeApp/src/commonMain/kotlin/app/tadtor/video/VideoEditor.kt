@@ -114,6 +114,8 @@ import app.tadtor.PanelSection
 import app.tadtor.ProjectMeta
 import app.tadtor.RenameDialog
 import app.tadtor.SoundPlayer
+import app.tadtor.Strip
+import app.tadtor.videoStrip
 import app.tadtor.Sticker
 import app.tadtor.Stickers
 import app.tadtor.Store
@@ -161,6 +163,11 @@ import app.tadtor.videoFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -227,6 +234,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var frame by remember { mutableStateOf<ImageBitmap?>(null) }
     val images = remember { mutableStateMapOf<String, ImageBitmap>() }
     val thumbs = remember { mutableStateMapOf<String, ImageBitmap>() }
+    // film strips of the videos on the timeline
+    val strips = remember { mutableStateMapOf<String, Strip>() }
     val peaks = remember { mutableStateMapOf<String, FloatArray>() }
     val art = remember { OverlayArt() }
     var error by remember { mutableStateOf("") }
@@ -259,7 +268,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
     val (cw, ch) = doc.canvas
-    val (pw, ph) = frameSize(doc.aspect, if (full) 720 else 360)
+    val (pw, ph) = doc.frameSize(if (full) 720 else 360)
     val total = doc.length
     val t = { s: String, e: String -> s to e }
     val txt = mapOf(
@@ -319,6 +328,16 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             if (v.src !in thumbs) withContext(Dispatchers.IO) { videoFrame(Store.assetPath(meta.id, v.src), min(1.0, v.length / 2), 160, 90) }?.let { thumbs[v.src] = it }
         }
     }
+    val stripSrcs = (doc.clips.filter { it.kind == CLIP_VIDEO }.map { it.src } + doc.overlays.filter { it.kind == OV_VIDEO }.map { it.src }).toSet()
+    LaunchedEffect(stripSrcs) {
+        for (src in stripSrcs) {
+            if (src in strips) continue
+            val path = Store.assetPath(meta.id, src)
+            val info = probeMedia(path) ?: continue
+            val w = (54 * info.width / info.height.coerceAtLeast(1)).coerceIn(8, 200) / 2 * 2
+            videoStrip(path, info.duration, w, 54, 240)?.let { strips[src] = it }
+        }
+    }
     LaunchedEffect(doc.audio.map { it.src }.toSet()) {
         for (src in doc.audio.map { it.src }.distinct()) {
             if (src !in peaks) audioPeaks(Store.assetPath(meta.id, src), PEAKS_PER_SEC)?.let { peaks[src] = it }
@@ -337,7 +356,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     // the still frame under the playhead (playback sets frames itself)
     val under = doc.clipAt(playhead)
     val srcT = under?.let { (c, s) -> c.inS + (playhead - s) * c.speed }
-    LaunchedEffect(under?.first?.id, under?.first?.src, under?.first?.cutout, srcT?.let { (it * 30).toLong() }, playback.playing, doc.aspect, full) {
+    LaunchedEffect(under?.first?.id, under?.first?.src, under?.first?.cutout, srcT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
         if (playback.playing) return@LaunchedEffect
         val c = under?.first
         if (c == null || c.kind != CLIP_VIDEO || srcT == null) { showFrame(null); return@LaunchedEffect }
@@ -360,17 +379,27 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         focus.requestFocus()
     }
 
+    // the playing run: its loops go on while this is the one in [playback]
+    var run by remember { mutableStateOf<Any?>(null) }
+    // what is playing, to tell a change of sound only from a change of picture
+    var playingDoc by remember { mutableStateOf<VideoDoc?>(null) }
+    fun soundOf(d: VideoDoc, from: Double): SoundPlayer {
+        val inputs = mutableListOf<String>()
+        return SoundPlayer(mixArgs(inputs, d.mixParts(meta.id, inputs), from, d.length))
+    }
     fun play() {
         val d = history.current
         val end = d.length
         if (end <= 0) return
         if (playhead >= end - .05) playhead = 0.0
         val from = playhead
-        val inputs = mutableListOf<String>()
-        val sound = SoundPlayer(mixArgs(inputs, d.mixParts(meta.id, inputs), from, end))
-        playback.player = sound
+        val token = Any()
+        run = token
+        playingDoc = d
+        playback.player = soundOf(d, from)
+        val going = { run === token && playback.playing }
         val fps = min(d.fps, 30)
-        val (w, h) = frameSize(d.aspect, if (full) 720 else 360)
+        val (w, h) = d.frameSize(if (full) 720 else 360)
         val t0 = nowMillis()
         fun clock() = from + (nowMillis() - t0) / 1000.0
         // floating videos: a reader each while they show, read up to the clock
@@ -379,7 +408,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             val began = mutableMapOf<String, Double>()
             val read = mutableMapOf<String, Int>()
             try {
-                while (playback.player === sound) {
+                while (going()) {
                     val now = clock()
                     val showing = d.overlays.filter { it.kind == OV_VIDEO && now >= it.at && now < it.end }
                     for (id in readers.keys - showing.map { it.id }.toSet()) readers.remove(id)?.close()
@@ -404,42 +433,65 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 readers.values.forEach { it.close() }
             }
         }
+        // main clips: each clip's frames are decoded a few ahead of the clock, and the next video clip is opened
+        // (seeked, first frame decoded) while this one plays, so a cut shows at once instead of stalling
         scope.launch {
             var now = from
-            while (playback.player === sound && now < end) {
-                val cur = d.clipAt(now)
-                if (cur == null || cur.first.kind != CLIP_VIDEO) {
-                    showFrame(null)
-                    val until = cur?.let { it.second + it.first.length } ?: end
-                    while (playback.player === sound) {
-                        now = clock()
-                        playhead = min(now, end)
-                        if (now >= until) break
-                        delay(16)
+            var ahead: Deferred<Opened>? = null
+            try {
+                while (going() && now < end) {
+                    val cur = d.clipAt(now)
+                    if (cur == null || cur.first.kind != CLIP_VIDEO) {
+                        showFrame(null)
+                        val until = cur?.let { it.second + it.first.length } ?: end
+                        while (going()) {
+                            now = clock()
+                            playhead = min(now, end)
+                            if (now >= until) break
+                            delay(16)
+                        }
+                        continue
                     }
-                    continue
-                }
-                val (c, s) = cur
-                val srcFrom = c.inS + (now - s) * c.speed
-                val reader = withContext(Dispatchers.IO) { clipReader(meta.id, c, srcFrom, w, h, fps) }
-                val clipT0 = now
-                var k = 0
-                try {
-                    while (playback.player === sound) {
-                        val f = withContext(Dispatchers.IO) { reader.next() } ?: break
-                        val ft = clipT0 + k++ / fps.toDouble()
-                        val late = clock() - ft
-                        if (late > .1) { releaseFrame(f); continue }
-                        if (late < 0) delay((-late * 1000).toLong())
-                        showFrame(f)
-                        playhead = ft
+                    val (c, s) = cur
+                    val i = d.clips.indexOf(c)
+                    val ready = ahead?.await()
+                    ahead = null
+                    val opened = if (ready != null && ready.clip === c && now - s < .05) ready else { ready?.close(); null }
+                    val reader = opened?.reader ?: withContext(Dispatchers.IO) { clipReader(meta.id, c, c.inS + (now - s) * c.speed, w, h, fps) }
+                    val after = d.clips.getOrNull(i + 1)?.takeIf { it.kind == CLIP_VIDEO }
+                    if (after != null) ahead = async(Dispatchers.IO) {
+                        val r = clipReader(meta.id, after, after.inS, w, h, fps)
+                        Opened(after, r, r.next()).also { if (!isActive) it.close() } // given up on while opening
                     }
-                } finally {
-                    reader.close()
+                    val frames = Channel<ImageBitmap>(6)
+                    val pump = launch(Dispatchers.IO) {
+                        opened?.first?.let { frames.send(it) }
+                        while (true) frames.send(reader.next() ?: break)
+                        frames.close()
+                    }
+                    val clipT0 = now
+                    var k = 0
+                    try {
+                        for (f in frames) {
+                            if (!going()) { releaseFrame(f); break }
+                            val ft = clipT0 + k++ / fps.toDouble()
+                            val late = clock() - ft
+                            if (late > .1) { releaseFrame(f); continue }
+                            if (late < 0) delay((-late * 1000).toLong())
+                            showFrame(f)
+                            playhead = ft
+                        }
+                    } finally {
+                        pump.cancel()
+                        reader.close()
+                        while (true) releaseFrame(frames.tryReceive().getOrNull() ?: break)
+                    }
+                    now = max(s + c.length, clock().coerceAtMost(s + c.length))
                 }
-                now = max(s + c.length, clock().coerceAtMost(s + c.length))
+                if (going()) { playback.stop(); playhead = min(playhead, end) }
+            } finally {
+                withContext(NonCancellable) { ahead?.let { a -> if (a.isCompleted) runCatching { a.await().close() } else a.cancel() } }
             }
-            if (playback.player === sound) { playback.stop(); playhead = min(playhead, end) }
         }
     }
     fun toggle() { if (playback.playing) playback.stop() else play() }
@@ -449,9 +501,21 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         playhead = max(0.0, v)
         if (was) play()
     }
-    // the sound changed while playing (volume, keys, fades, mute, moves): carry on from here with the new mix
+    // the sound changed while playing (volume, keys, fades, mute): only the sound starts again from here, the
+    // picture keeps going; when the picture changed too (clips moved or trimmed), both start again
     val mix = remember(doc) { doc.mixParts(meta.id, mutableListOf()) }
-    LaunchedEffect(mix) { if (playback.playing) { delay(120); seek(playhead) } }
+    LaunchedEffect(mix) {
+        if (!playback.playing) return@LaunchedEffect
+        delay(120)
+        val was = playingDoc ?: return@LaunchedEffect
+        val d = history.current
+        if (d.picture() == was.picture()) {
+            val old = playback.player
+            playback.player = soundOf(d, playhead)
+            old?.stop()
+            playingDoc = d
+        } else seek(playhead)
+    }
 
     /** Timeline start and end of item [id], wherever it lives. */
     fun span(id: String?): Pair<Double, Double>? {
@@ -601,6 +665,10 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 d = d.copy(audio = d.audio + a)
                 last = a.id
             } else if (!over) {
+                // a project that follows its video takes the first one's shape
+                if (m.kind == LIB_VIDEO && d.aspect == ASPECT_SOURCE) {
+                    probeMedia(Store.assetPath(meta.id, m.src))?.let { i -> val (a, rw, rh) = shapeFor(i.width, i.height); d = d.reshaped(a, rw, rh) }
+                }
                 val c = if (m.kind == LIB_VIDEO) VClip(newId(), m.src, m.name, CLIP_VIDEO, 0.0, m.length, m.length, m.hasAudio)
                 else VClip(newId(), m.src, m.name, CLIP_IMAGE, 0.0, 3.0, 3600.0)
                 d = d.copy(clips = d.clips.toMutableList().apply { add(if (index < 0) size else index.coerceAtMost(size), c) })
@@ -736,7 +804,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             if (d != history.current) commit(d)
             export.progress = 0f
             try {
-                val err = exportVideo(d, meta.id, out, if (resolution == 0) 720 else 1080, d.fps, images.toMap()) { export.progress = it }
+                val err = exportVideo(d, meta.id, out, EXPORT_SHORT[resolution], d.fps, images.toMap()) { export.progress = it }
                 if (err == null) export.done = out else export.error = err
             } catch (e: kotlinx.coroutines.CancellationException) {
                 export.error = txt.getValue("stopped")
@@ -971,7 +1039,16 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                             )
                         }
                     } else {
-                        ProjectPanel(doc, if (BG_ID in sel) ::commit else null)
+                        ProjectPanel(doc, BG_ID in sel, ::commit) {
+                            scope.launch {
+                                val d = history.current
+                                val first = d.clips.firstOrNull { it.kind == CLIP_VIDEO }
+                                val info = first?.let { probeMedia(Store.assetPath(meta.id, it.src)) }
+                                if (info == null) { commit(d.reshaped(ASPECT_SOURCE, 16, 9)); return@launch }
+                                val (a, rw, rh) = shapeFor(info.width, info.height)
+                                commit(d.reshaped(a, rw, rh))
+                            }
+                        }
                     }
                 }
             }
@@ -1021,6 +1098,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                         (if (o.gid.isNotEmpty()) "🔗 " else "") + o.name,
                         leftRoom = if (o.kind == OV_VIDEO) min(o.at, o.inS) else o.at, rightRoom = if (o.kind == OV_VIDEO) o.srcLen - o.inS - o.length else 3600.0,
                         thumb = if (o.kind == OV_PICTURE) images[o.src] else if (o.kind == OV_VIDEO) thumbs[o.src] else null,
+                        strip = if (o.kind == OV_VIDEO) strips[o.src] else null, srcFrom = o.inS,
                         marks = if (o.animated) o.keys.map { it.t }.filter { it >= 0 && it <= o.length } else emptyList(),
                     )
                 })
@@ -1030,6 +1108,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     leftRoom = if (c.kind == CLIP_VIDEO) c.inS / c.speed else 0.0,
                     rightRoom = if (c.kind == CLIP_VIDEO) (c.srcLen - c.outS) / c.speed else 3600.0,
                     thumb = if (c.kind == CLIP_VIDEO) thumbs[c.src] else if (c.kind == CLIP_IMAGE) images[c.src] else null, muted = c.muted && c.hasAudio,
+                    strip = if (c.kind == CLIP_VIDEO) strips[c.src] else null, srcFrom = c.inS, speed = c.speed,
                 )
             }, magnetic = true, onAdd = { addAt = it }, head = coverImg, onHead = { coverOpen = true }) + (0 until aLanes).map { i ->
                 TLane(KIND_AUDIO, tr("เสียง ${i + 1}", "Sound ${i + 1}"), 48.dp, doc.audio.filter { it.lane == i }.map { it.toItem(Palette.audio, peaks[it.src]) })
@@ -1144,9 +1223,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     }
     if (exportOpen) {
         ExportDialog(tr("ส่งออกวิดีโอ", "Export video"), export, onStart = ::startExport, onClose = { exportOpen = false; export.done = ""; export.error = "" }) {
-            ChoiceRow(tr("ความละเอียด", "Resolution"), listOf("720p", "1080p"), resolution) { resolution = it }
+            ChoiceRow(tr("ความละเอียด", "Resolution"), listOf("720p", "1080p", "2K", "4K"), resolution) { resolution = it }
             ChoiceRow(tr("เฟรมเรต", "Frame rate"), listOf("24", "25", "30", "60"), fpsChoice) { fpsChoice = it }
-            val (ew, eh) = frameSize(doc.aspect, if (resolution == 0) 720 else 1080)
+            val (ew, eh) = doc.frameSize(EXPORT_SHORT[resolution])
             Text(tr("ไฟล์ MP4 ขนาด $ew×$eh", "MP4 file, $ew×$eh"), color = Palette.textFaint)
         }
     }

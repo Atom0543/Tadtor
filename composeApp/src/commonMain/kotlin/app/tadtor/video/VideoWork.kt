@@ -3,6 +3,7 @@ package app.tadtor.video
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
@@ -38,6 +39,9 @@ import app.tadtor.importPicture
 import app.tadtor.json
 import app.tadtor.mixArgs
 import app.tadtor.runFfmpeg
+import app.tadtor.sec
+import app.tadtor.X264_ARGS
+import app.tadtor.h264Args
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -137,9 +141,10 @@ fun ungroup(o: Overlay, projectId: String, images: MutableMap<String, ImageBitma
 }
 
 /**
- * Renders the video to [out] (H.264 + AAC MP4) at the frame size for [short] (720/1080) and [fps].
- * Main clips are decoded frame by frame, overlays drawn on top exactly as in the preview.
- * [progress] gets 0..1. Returns null on success, otherwise what went wrong.
+ * Renders the video to [out] (H.264 + AAC MP4) at the frame size for [short] (720 to 2160) and [fps].
+ * ffmpeg puts it together in one go ([layeredExport]) unless it has cut-out clips or floating videos; then main
+ * clips are decoded frame by frame and overlays drawn on top exactly as in the preview. Encodes on the computer's video
+ * chip when it has a working one. [progress] gets 0..1. Returns null on success, otherwise what went wrong.
  */
 suspend fun exportVideo(
     doc: VideoDoc,
@@ -150,8 +155,6 @@ suspend fun exportVideo(
     images: Map<String, ImageBitmap>,
     progress: (Float) -> Unit,
 ): String? = withContext(Dispatchers.Default) {
-    val (w, h) = frameSize(doc.aspect, short)
-    val (cw, ch) = doc.canvas
     val total = doc.length
     if (total <= 0.0) return@withContext "empty"
     val wav = Store.assetPath(projectId, "export-sound.wav")
@@ -159,71 +162,195 @@ suspend fun exportVideo(
     val parts = doc.mixParts(projectId, inputs)
     try {
         runFfmpeg(mixArgs(inputs, parts, 0.0, total) + listOf("-c:a", "pcm_s16le", wav)) { progress((it / total * .1).toFloat()) }?.let { return@withContext it }
-        val writer = FrameWriter(
-            listOf(
-                "-i", wav, "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", out,
-            ),
-            w, h, fps,
-        )
-        // whole frames per clip, so joins never drift against the sound
-        val starts = doc.starts()
-        val first = starts.map { (it * fps).roundToInt() }
-        val ends = first.drop(1) + (doc.mainLength * fps).roundToInt()
-        val frames = (total * fps).roundToInt()
-        val bmp = ImageBitmap(w, h)
-        val canvas = Canvas(bmp)
-        val draw = CanvasDrawScope()
-        val art = OverlayArt()
-        var current = -1
-        var reader: FrameReader? = null
-        var last: ImageBitmap? = null
-        val floatReaders = mutableMapOf<String, FrameReader>()
-        val floatFrames = mutableMapOf<String, ImageBitmap>()
-        try {
-            for (n in 0 until frames) {
-                coroutineContext.ensureActive()
-                val idx = first.indices.firstOrNull { n >= first[it] && n < ends[it] } ?: -1
-                if (idx != current) {
-                    reader?.close()
-                    reader = null
-                    last = null
-                    current = idx
-                    if (idx >= 0) {
-                        val c = doc.clips[idx]
-                        if (c.kind == CLIP_VIDEO) reader = clipReader(projectId, c, c.inS, w, h, fps)
-                        else last = images[c.src]
-                    }
-                }
-                reader?.next()?.let { f -> last?.let(::releaseFrame); last = f } // while a reader runs, [last] is its frame
-                val t = n / fps.toDouble()
-                // floating videos: one reader each while they show, one frame per output frame
-                val showing = doc.overlays.filter { it.kind == OV_VIDEO && t >= it.at && t < it.end }.map { it.id }.toSet()
-                for (id in floatReaders.keys - showing) { floatReaders.remove(id)?.close(); floatFrames.remove("@$id")?.let(::releaseFrame) }
-                for (o in doc.overlays.filter { it.id in showing }) {
-                    val r = floatReaders.getOrPut(o.id) { overlayReader(projectId, o, t - o.at, max(w, h), fps) }
-                    r.next()?.let { f -> floatFrames.put(o.videoKey, f)?.let(::releaseFrame) }
-                }
-                val pics = if (floatFrames.isEmpty()) images else images + floatFrames
-                draw.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(w.toFloat(), h.toFloat())) {
-                    drawFrame(doc, doc.clips.getOrNull(current), last, t, pics, art)
-                }
-                writer.write(bmp)
-                progress(.1f + .9f * n / frames)
-            }
-        } catch (e: Throwable) {
-            writer.cancel()
-            throw e
-        } finally {
-            reader?.close()
-            floatReaders.values.forEach { it.close() }
+        suspend fun encode(enc: List<String>): String? {
+            val tail = enc + listOf("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", out)
+            return if (doc.ffmpegCanDo()) layeredExport(doc, projectId, wav, short, fps, images, tail) { progress(.1f + .9f * it) }
+            else drawFrames(doc, projectId, wav, short, fps, images, tail) { progress(.1f + .9f * it) }
         }
-        writer.finish()?.let { return@withContext it }
+        val enc = h264Args()
+        var err = encode(enc)
+        // the video chip may refuse what its quick test let through (very big frames): do it again on the processor
+        if (err != null && enc != X264_ARGS) err = encode(X264_ARGS)
+        err?.let { return@withContext it }
         embedCover(doc, projectId, out, short, images)
         null
     } finally {
         runCatching { SystemFileSystem.delete(Path(wav), mustExist = false) }
     }
+}
+
+/**
+ * True when ffmpeg can put the whole video together itself ([layeredExport]): everything but cut-out clips and
+ * floating videos, which need every frame drawn here.
+ */
+fun VideoDoc.ffmpegCanDo() = clips.none { it.cutout.isNotEmpty() } && overlays.none { it.kind == OV_VIDEO }
+
+/** Frames each main clip fills at [fps]: whole frames, so joins never drift against the sound. */
+private fun VideoDoc.frameCounts(fps: Int): List<Int> {
+    val first = starts().map { (it * fps).roundToInt() }
+    val ends = first.drop(1) + (mainLength * fps).roundToInt()
+    return first.indices.map { ends[it] - first[it] }
+}
+
+/** Overlay [o] looks different from one frame to the next at [t]: it moves by keys, or plays its in/out animation. */
+private fun Overlay.changingAt(t: Double): Boolean {
+    if (animated) return true
+    val dur = min(animDur.toDouble(), length / 2)
+    return (animIn != ANIM_NONE && t - at < dur) || (animOut != ANIM_NONE && end - t < dur)
+}
+
+/**
+ * The export done by ffmpeg in one go, the way video editors do it: the main clips are cut, fitted and joined
+ * in a filter graph, and everything on top (text, pictures, stickers, subtitles) comes in as a second picture
+ * stream laid over them. That top layer is drawn here only once for each stretch where it stays the same
+ * (a subtitle line, a still logo), and frame by frame only where something moves.
+ */
+private suspend fun layeredExport(
+    doc: VideoDoc, projectId: String, wav: String, short: Int, fps: Int, images: Map<String, ImageBitmap>, tail: List<String>, progress: (Float) -> Unit,
+): String? {
+    val (w, h) = doc.frameSize(short)
+    val (cw, ch) = doc.canvas
+    val total = doc.length
+    val frames = (total * fps).roundToInt()
+    val bg = "0x" + (doc.background and 0xFFFFFF).toString(16).padStart(6, '0')
+    val args = mutableListOf<String>()
+    val g = StringBuilder()
+    val parts = mutableListOf<String>()
+    var inputs = 0
+    // the main row: one piece per clip, then the background for whatever runs past the clips
+    val counts = doc.frameCounts(fps)
+    doc.clips.forEachIndexed { i, c ->
+        val n = counts[i]
+        val fit = "scale=$w:$h:force_original_aspect_ratio=decrease"
+        if (c.kind == CLIP_VIDEO) {
+            args += listOf("-ss", sec(c.inS), "-t", sec(c.outS - c.inS), "-i", Store.assetPath(projectId, c.src))
+            // exactly its share of frames: a short source is held on its last frame
+            g.append("[$inputs:v]setpts=(PTS-STARTPTS)/${c.speed},fps=$fps,$fit,pad=$w:$h:(ow-iw)/2:(oh-ih)/2:color=$bg,setsar=1,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=$n[m$i];")
+            inputs++
+        } else if (c.kind == CLIP_IMAGE) {
+            args += listOf("-loop", "1", "-framerate", "$fps", "-i", Store.assetPath(projectId, c.src))
+            // over the background colour, so see-through parts of the picture show it as in the preview
+            g.append("[$inputs:v]$fit,format=rgba[p$i];color=c=$bg:s=${w}x$h:r=$fps[b$i];[b$i][p$i]overlay=(W-w)/2:(H-h)/2,setsar=1,trim=end_frame=$n[m$i];")
+            inputs++
+        } else {
+            val col = "0x" + (c.color and 0xFFFFFF).toString(16).padStart(6, '0')
+            g.append("color=c=$col:s=${w}x$h:r=$fps,setsar=1,trim=end_frame=$n[m$i];")
+        }
+        parts += "[m$i]"
+    }
+    val rest = frames - counts.sum()
+    if (rest > 0) { g.append("color=c=$bg:s=${w}x$h:r=$fps,setsar=1,trim=end_frame=$rest[mrest];"); parts += "[mrest]" }
+    if (doc.overlays.isEmpty() && doc.subs.isEmpty()) {
+        // nothing on top: the joined clips are the video
+        g.append(parts.joinToString("") + "concat=n=${parts.size}:v=1:a=0[v]")
+        args += listOf("-i", wav, "-filter_complex", g.toString(), "-map", "[v]", "-map", "$inputs:a")
+        return runFfmpeg(args + tail) { progress((it / total).toFloat().coerceIn(0f, 1f)) }
+    }
+    g.append(parts.joinToString("") + "concat=n=${parts.size}:v=1:a=0,format=yuv420p[base];")
+    // the top layer: one picture per still stretch, one per frame where something moves
+    val dir = Store.assetPath(projectId, "export-top")
+    runCatching { deleteRecursively(Path(dir)) }
+    SystemFileSystem.createDirectories(Path(dir))
+    val bmp = ImageBitmap(w, h)
+    val canvas = Canvas(bmp)
+    val draw = CanvasDrawScope()
+    val art = OverlayArt()
+    val list = StringBuilder("ffconcat version 1.0\n")
+    var files = 0
+    var last = ""
+    fun stillKey(t: Double): String? {
+        val showing = doc.overlays.filter { t >= it.at && t < it.end }
+        if (showing.any { it.changingAt(t) }) return null
+        return showing.joinToString(",") { it.id } + "|" + (doc.subAt(t)?.id ?: "")
+    }
+    var n = 0
+    while (n < frames) {
+        coroutineContext.ensureActive()
+        val t = n / fps.toDouble()
+        val key = stillKey(t)
+        var run = 1
+        if (key != null) while (n + run < frames && stillKey((n + run) / fps.toDouble()) == key) run++
+        draw.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(w.toFloat(), h.toFloat())) {
+            drawRect(Color.Transparent, Offset.Zero, size, blendMode = BlendMode.Clear)
+            withTransform({ scale(w.toFloat() / cw, h.toFloat() / ch, Offset.Zero) }) { drawOverlays(doc, t, images, art) }
+        }
+        last = "$files.png"
+        Store.writeBytes(Path("$dir/$last"), encodePng(bmp))
+        files++
+        list.append("file '$last'\nduration ${run.toDouble() / fps}\n")
+        n += run
+        progress(.1f * n / frames)
+    }
+    // the last picture is listed twice, or its time would be dropped
+    list.append("file '$last'\n")
+    Store.writeBytes(Path("$dir/top.ffconcat"), list.toString().encodeToByteArray())
+    args += listOf("-f", "concat", "-safe", "0", "-i", "$dir/top.ffconcat")
+    g.append("[$inputs:v]fps=$fps,format=rgba[top];[base][top]overlay=0:0:eof_action=pass,trim=end_frame=$frames[v]")
+    args += listOf("-i", wav, "-filter_complex", g.toString(), "-map", "[v]", "-map", "${inputs + 1}:a")
+    try {
+        return runFfmpeg(args + tail) { progress(.1f + .9f * (it / total).toFloat().coerceIn(0f, 1f)) }
+    } finally {
+        runCatching { deleteRecursively(Path(dir)) }
+    }
+}
+
+/** The drawing export: every frame put together here (main clip, overlays, subtitles) and fed to the encoder. */
+private suspend fun drawFrames(
+    doc: VideoDoc, projectId: String, wav: String, short: Int, fps: Int, images: Map<String, ImageBitmap>, tail: List<String>, progress: (Float) -> Unit,
+): String? {
+    val (w, h) = doc.frameSize(short)
+    val writer = FrameWriter(listOf("-i", wav, "-map", "0:v", "-map", "1:a") + tail, w, h, fps)
+    val first = doc.starts().map { (it * fps).roundToInt() }
+    val ends = first.drop(1) + (doc.mainLength * fps).roundToInt()
+    val frames = (doc.length * fps).roundToInt()
+    val bmp = ImageBitmap(w, h)
+    val canvas = Canvas(bmp)
+    val draw = CanvasDrawScope()
+    val art = OverlayArt()
+    var current = -1
+    var reader: FrameReader? = null
+    var last: ImageBitmap? = null
+    val floatReaders = mutableMapOf<String, FrameReader>()
+    val floatFrames = mutableMapOf<String, ImageBitmap>()
+    try {
+        for (n in 0 until frames) {
+            coroutineContext.ensureActive()
+            val idx = first.indices.firstOrNull { n >= first[it] && n < ends[it] } ?: -1
+            if (idx != current) {
+                reader?.close()
+                reader = null
+                last = null
+                current = idx
+                if (idx >= 0) {
+                    val c = doc.clips[idx]
+                    if (c.kind == CLIP_VIDEO) reader = clipReader(projectId, c, c.inS, w, h, fps)
+                    else last = images[c.src]
+                }
+            }
+            reader?.next()?.let { f -> last?.let(::releaseFrame); last = f } // while a reader runs, [last] is its frame
+            val t = n / fps.toDouble()
+            // floating videos: one reader each while they show, one frame per output frame
+            val showing = doc.overlays.filter { it.kind == OV_VIDEO && t >= it.at && t < it.end }.map { it.id }.toSet()
+            for (id in floatReaders.keys - showing) { floatReaders.remove(id)?.close(); floatFrames.remove("@$id")?.let(::releaseFrame) }
+            for (o in doc.overlays.filter { it.id in showing }) {
+                val r = floatReaders.getOrPut(o.id) { overlayReader(projectId, o, t - o.at, max(w, h), fps) }
+                r.next()?.let { f -> floatFrames.put(o.videoKey, f)?.let(::releaseFrame) }
+            }
+            val pics = if (floatFrames.isEmpty()) images else images + floatFrames
+            draw.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(w.toFloat(), h.toFloat())) {
+                drawFrame(doc, doc.clips.getOrNull(current), last, t, pics, art)
+            }
+            writer.write(bmp)
+            progress(n.toFloat() / frames)
+        }
+    } catch (e: Throwable) {
+        writer.cancel()
+        throw e
+    } finally {
+        reader?.close()
+        floatReaders.values.forEach { it.close() }
+    }
+    return writer.finish()
 }
 
 /** One finished frame at [t]: background, main clip [clip] showing [picture], then the overlays. Fills the whole draw area. */
@@ -237,7 +364,7 @@ fun DrawScope.drawFrame(doc: VideoDoc, clip: VClip?, picture: ImageBitmap?, t: D
 
 /** The finished picture at timeline second [t], [short] pixels on its short side. */
 suspend fun renderStill(doc: VideoDoc, projectId: String, t: Double, short: Int, images: Map<String, ImageBitmap>): ImageBitmap = withContext(Dispatchers.Default) {
-    val (w, h) = frameSize(doc.aspect, short)
+    val (w, h) = doc.frameSize(short)
     val at = doc.clipAt(t)
     val clip = at?.first
     val video = if (clip != null && clip.kind == CLIP_VIDEO) clipFrame(projectId, clip, clip.inS + (t - at.second) * clip.speed, w, h) else null
@@ -277,7 +404,7 @@ suspend fun renderCover(doc: VideoDoc, projectId: String, short: Int, images: Ma
 /** Picture [name] filling the frame (cut to its shape), [short] pixels on the short side. */
 suspend fun coverPicture(doc: VideoDoc, projectId: String, name: String, short: Int): ImageBitmap? = withContext(Dispatchers.Default) {
     val img = runCatching { readBytes(Store.assetPath(projectId, name)).toImageBitmap() }.getOrNull() ?: return@withContext null
-    val (w, h) = frameSize(doc.aspect, short)
+    val (w, h) = doc.frameSize(short)
     val s = max(w.toFloat() / img.width, h.toFloat() / img.height)
     val sw = (w / s).toInt()
     val sh = (h / s).toInt()
@@ -315,13 +442,16 @@ private suspend fun embedCover(doc: VideoDoc, projectId: String, out: String, sh
     }
 }
 
+// export sizes by their short side: 720p, 1080p, 2K, 4K
+val EXPORT_SHORT = listOf(720, 1080, 1440, 2160)
+
 const val VIDEO_DOC = "video.json"
 val videoExts = listOf("mp4", "mov", "mkv", "webm", "avi", "m4v", "wmv", "3gp")
 
-/** A new video project in frame shape [aspect]. */
-fun createVideoProject(name: String, aspect: Int): ProjectMeta {
+/** A new video project in frame shape [aspect] ([rw]:[rh] for [ASPECT_CUSTOM]). */
+fun createVideoProject(name: String, aspect: Int, rw: Int = 16, rh: Int = 9): ProjectMeta {
     val meta = Store.createProject(TYPE_VIDEO, name)
-    Store.writeProjectFile(meta, VIDEO_DOC, json.encodeToString(VideoDoc(aspect = aspect)))
+    Store.writeProjectFile(meta, VIDEO_DOC, json.encodeToString(VideoDoc(aspect = aspect, ratioW = rw, ratioH = rh)))
     return meta
 }
 
@@ -390,3 +520,14 @@ fun overlayReader(projectId: String, o: Overlay, from: Double, side: Int, fps: I
     val (w, h) = o.decodeSize(side)
     return FrameReader(Store.assetPath(projectId, o.src), o.inS + from, o.length - from, 1f, w, h, fps)
 }
+
+/** A main clip's reader opened ahead of time, its first frame already decoded. */
+class Opened(val clip: VClip, val reader: FrameReader, val first: ImageBitmap?) {
+    fun close() {
+        reader.close()
+        first?.let(::releaseFrame)
+    }
+}
+
+/** What is seen, apart from the sound: main clips (their volume and mute aside) and the things on top. */
+fun VideoDoc.picture() = clips.map { it.copy(volume = 1f, muted = false) } to overlays

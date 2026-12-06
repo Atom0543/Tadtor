@@ -54,7 +54,8 @@ class McpTest {
     fun aiEditsTheOpenProject() = runBlocking {
         Fonts.install()
         ffmpegExe = assertNotNull(findFfmpeg(""))
-        McpServer.start()
+        // with the installed Tadtor open, the port is its: never drive the person's own projects from a test
+        if (!McpServer.start()) { println("skipped: another Tadtor holds port $MCP_PORT"); return@runBlocking }
         val init = rpc("initialize", """{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}""")
         assertEquals("2025-06-18", init["result"]!!.jsonObject["protocolVersion"]!!.jsonPrimitive.content)
         assertEquals(202, post("""{"jsonrpc":"2.0","method":"notifications/initialized"}""").first)
@@ -62,7 +63,8 @@ class McpTest {
         assertEquals(403, post("""{"jsonrpc":"2.0","id":99,"method":"ping"}""", origin = "https://evil.example").first)
         val names = rpc("tools/list")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
         assertTrue("auto_subtitle" in names && "edit_subtitles" in names && "render_frame" in names, names.toString())
-        // nothing open yet
+        // nothing open yet (an editor another test left behind does not count)
+        Agent.link = null
         assertTrue(tool("get_timeline").second)
 
         val video = File("build/screens/mcp-clip.mp4")

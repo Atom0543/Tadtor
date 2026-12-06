@@ -125,18 +125,18 @@ fun App() {
             val n = projects.count { it.type == TYPE_VIDEO } + 1
             NewVideoDialog(
                 onClose = { newVideo = false },
-                onBlank = { aspect ->
+                onBlank = { (aspect, rw, rh) ->
                     newVideo = false
-                    current = createVideoProject("${names[TYPE_VIDEO]} $n", aspect)
+                    current = createVideoProject("${names[TYPE_VIDEO]} $n", aspect, rw, rh)
                     startFiles = emptyList()
                     screen = SCREEN_PROJECT
                 },
-                onFiles = { aspect ->
+                onFiles = { (aspect, rw, rh) ->
                     newVideo = false
                     scope.launch {
                         val files = pickFiles(title, videoExts, multiple = true)
                         if (files.isEmpty()) return@launch
-                        current = createVideoProject("${names[TYPE_VIDEO]} $n", aspect)
+                        current = createVideoProject("${names[TYPE_VIDEO]} $n", aspect, rw, rh)
                         startFiles = files
                         screen = SCREEN_PROJECT
                     }

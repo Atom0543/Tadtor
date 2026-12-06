@@ -36,12 +36,13 @@ const val MCP_PORT = 47811
 object McpServer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
 
-    /** Starts listening; does nothing if another Tadtor already holds the port. */
-    fun start() {
-        val server = runCatching { HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), MCP_PORT), 0) }.getOrNull() ?: return
+    /** Starts listening; false when another Tadtor already holds the port (it answers instead). */
+    fun start(): Boolean {
+        val server = runCatching { HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), MCP_PORT), 0) }.getOrNull() ?: return false
         server.createContext("/mcp") { ex -> runCatching { handle(ex) }.onFailure { runCatching { send(ex, 500, "") } } }
         server.executor = Executors.newFixedThreadPool(4) { r -> Thread(r, "tadtor-mcp").apply { isDaemon = true } }
         server.start()
+        return true
     }
 
     private fun send(ex: HttpExchange, code: Int, body: String) {

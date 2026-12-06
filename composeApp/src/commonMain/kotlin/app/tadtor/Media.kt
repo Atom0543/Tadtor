@@ -1,5 +1,6 @@
 package app.tadtor
 
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.ImageBitmap
 
 // Everything that needs FFmpeg. Users install FFmpeg themselves on Windows; Android bundles it.
@@ -70,6 +71,18 @@ expect class SoundPlayer(args: List<String>) {
     fun stop()
 }
 
+/** A film strip of a video for the timeline: [frames] one every [step] source seconds from its start. */
+class Strip(val step: Double, val frames: List<ImageBitmap>) {
+    /** The frame nearest source second [t]. */
+    fun at(t: Double) = frames[(t / step).roundToInt().coerceIn(0, frames.size - 1)]
+}
+
+/**
+ * A film strip of [path] ([length] seconds): about [count] [w]x[h] pictures spread over it. Only key frames
+ * are decoded, so even a long video takes a moment.
+ */
+expect suspend fun videoStrip(path: String, length: Double, w: Int, h: Int, count: Int): Strip?
+
 /** One picture at source second [t], fitted inside [w]x[h]. */
 fun videoFrame(path: String, t: Double, w: Int, h: Int): ImageBitmap? {
     val r = FrameReader(path, t, 0.5, 1f, w, h, 30)
@@ -78,4 +91,25 @@ fun videoFrame(path: String, t: Double, w: Int, h: Int): ImageBitmap? {
     } finally {
         r.close()
     }
+}
+
+/** x264 at a quick setting: works everywhere, used when the computer's video chip can't encode. */
+val X264_ARGS = listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p")
+
+private var encoderArgs: List<String>? = null
+
+/**
+ * H.264 encoder arguments: the computer's video chip (Intel, NVIDIA or AMD) when one works, several times
+ * faster than the processor at the same quality; otherwise [X264_ARGS]. Tried once, then remembered.
+ */
+suspend fun h264Args(): List<String> {
+    encoderArgs?.let { return it }
+    val chips = listOf(
+        listOf("-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "23", "-pix_fmt", "nv12"),
+        listOf("-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0", "-pix_fmt", "yuv420p"),
+        listOf("-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23", "-pix_fmt", "nv12"),
+    )
+    val test = listOf("-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30", "-t", "0.3")
+    val found = chips.firstOrNull { runFfmpeg(test + it + listOf("-f", "null", "-")) == null }
+    return (found ?: X264_ARGS).also { encoderArgs = it }
 }

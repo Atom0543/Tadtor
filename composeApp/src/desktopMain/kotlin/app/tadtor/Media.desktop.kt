@@ -118,11 +118,7 @@ actual class FrameReader actual constructor(path: String, start: Double, length:
         } catch (e: java.io.IOException) {
             return null
         }
-        val bmp = Bitmap()
-        bmp.allocPixels(ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.UNPREMUL))
-        bmp.installPixels(bytes)
-        bmp.setImmutable()
-        return bmp.asComposeImageBitmap()
+        return bgraBitmap(bytes, width, height)
     }
 
     actual fun close() {
@@ -194,5 +190,44 @@ actual class SoundPlayer actual constructor(args: List<String>) {
         p?.destroyForcibly()
         line?.stop()
         line?.flush()
+    }
+}
+
+/** A picture from [w]x[h] BGRA pixels; Skia copies them, so [bytes] can be reused. */
+private fun bgraBitmap(bytes: ByteArray, w: Int, h: Int): ImageBitmap {
+    val bmp = Bitmap()
+    bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.UNPREMUL))
+    bmp.installPixels(bytes)
+    bmp.setImmutable()
+    return bmp.asComposeImageBitmap()
+}
+
+actual suspend fun videoStrip(path: String, length: Double, w: Int, h: Int, count: Int): Strip? = withContext(Dispatchers.IO) {
+    if (ffmpegExe == null || length <= 0) return@withContext null
+    val step = maxOf(.5, length / count)
+    val p = ProcessBuilder(
+        command(
+            "-loglevel", "error", "-skip_frame", "nokey",
+            args = listOf(
+                "-i", path, "-an",
+                "-vf", "fps=${1.0 / step},scale=$w:$h:force_original_aspect_ratio=decrease,pad=$w:$h:(ow-iw)/2:(oh-ih)/2:color=black,format=bgra",
+                "-f", "rawvideo", "-",
+            ),
+        ),
+    ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    val cancel = killOnCancel(p)
+    try {
+        val input = DataInputStream(p.inputStream.buffered(1 shl 16))
+        val bytes = ByteArray(w * h * 4)
+        val frames = mutableListOf<ImageBitmap>()
+        try {
+            while (true) { input.readFully(bytes); frames += bgraBitmap(bytes, w, h) }
+        } catch (e: java.io.IOException) {
+            // the end of the strip (EOFException is one too)
+        }
+        if (frames.isEmpty()) null else Strip(step, frames)
+    } finally {
+        cancel?.dispose()
+        if (p.isAlive) p.destroyForcibly()
     }
 }

@@ -258,6 +258,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var frame by remember { mutableStateOf<ImageBitmap?>(null) }
     // during a transition, the frame of the clip coming in
     var frameIn by remember { mutableStateOf<ImageBitmap?>(null) }
+    // the clip and source frame (30ths of a second) playing left on screen in each slot: pausing keeps them
+    var playedA by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var playedB by remember { mutableStateOf<Pair<String, Long>?>(null) }
     val images = remember { mutableStateMapOf<String, ImageBitmap>() }
     val thumbs = remember { mutableStateMapOf<String, ImageBitmap>() }
     // film strips of the videos on the timeline
@@ -400,6 +403,10 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         if (playback.playing) return@LaunchedEffect
         val c = under?.a
         if (c == null || c.kind != CLIP_VIDEO || srcT == null) { showFrame(null); return@LaunchedEffect }
+        // just paused on this frame: it is already showing (only once, so a change to the clip decodes it again)
+        val kept = playedA == c.id to (srcT * 30).toLong()
+        playedA = null
+        if (kept) return@LaunchedEffect
         delay(40)
         showFrame(withContext(Dispatchers.IO) { clipFrame(meta.id, c, srcT, pw, ph) })
     }
@@ -408,6 +415,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         if (playback.playing) return@LaunchedEffect
         val c = under?.b
         if (c == null || c.kind != CLIP_VIDEO || inT == null) { showNext(null); return@LaunchedEffect }
+        val kept = playedB == c.id to (inT * 30).toLong()
+        playedB = null
+        if (kept) return@LaunchedEffect
         delay(40)
         showNext(withContext(Dispatchers.IO) { clipFrame(meta.id, c, inT, pw, ph) })
     }
@@ -470,8 +480,24 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         val going = { run === token && playback.playing }
         val fps = min(d.fps, 30)
         val (w, h) = d.frameSize(if (full) 720 else 360)
-        val t0 = nowMillis()
-        fun clock() = from + (nowMillis() - t0) / 1000.0
+        // the clock starts with the sound: it stands at [from] until the sound starts coming out, so the picture waits
+        // for it instead of running ahead and jumping; then it runs on its own (the sound may be swapped while playing).
+        // With no sound after 1.5 s, it starts anyway
+        val sound = playback.player
+        // the wall time (ms) when the clock was at [from]; found away from the window's thread, as asking the sound
+        // where it is can wait while it is being fed
+        val began = scope.async(Dispatchers.IO) {
+            val t0 = nowMillis()
+            var at = -1L
+            while (at < 0) {
+                val heard = sound?.position ?: 0.0
+                if (heard > 0) at = nowMillis() - (heard * 1000).toLong()
+                else if (nowMillis() - t0 >= 1500) at = nowMillis()
+                else delay(5)
+            }
+            at
+        }
+        suspend fun clock() = if (began.isCompleted) from + (nowMillis() - began.await()) / 1000.0 else from
         // floating videos: a reader each while they show, read up to the clock
         scope.launch {
             val readers = mutableMapOf<String, FrameReader>()
@@ -504,28 +530,35 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             }
         }
         // main clips: each video clip showing has a feed decoding its frames a few ahead of the clock, and the next
-        // one is opened (seeked, first frames decoded) while this one plays, so a cut shows at once instead of
-        // stalling; during a transition the two clips' feeds run side by side
+        // video clip to start is opened (seeked, first frames decoded) before it is due, so a cut or a transition
+        // starts at once instead of stalling; during a transition the two clips' feeds run side by side
         scope.launch {
             val outer = this
             val starts = d.starts()
             val feeds = mutableMapOf<String, Feed>()
             val opening = mutableMapOf<String, Deferred<Feed>>()
-            /** The feed of main clip [i] for timeline second [at]: the one opened ahead when it starts there. */
+            /** The feed of main clip [i] for timeline second [at]: the one opened ahead, unless [at] is well past its start. */
             suspend fun feedOf(i: Int, at: Double): Feed {
                 val c = d.clips[i]
                 feeds[c.id]?.let { return it }
                 val ready = opening.remove(c.id)?.await()
-                val f = if (ready != null && at - starts[i] < .05) ready else {
+                // a little late (the clock jumped past the start): skipping its first frames is quicker than opening again
+                val f = if (ready != null && at - starts[i] < .5) ready else {
                     ready?.close()
                     withContext(Dispatchers.IO) { Feed(clipReader(meta.id, c, c.srcAt(at - starts[i]), w, h, fps), at, fps, outer) }
                 }
                 feeds[c.id] = f
-                val after = d.clips.getOrNull(i + 1)?.takeIf { it.kind == CLIP_VIDEO && it.id !in feeds && it.id !in opening }
-                if (after != null) opening[after.id] = async(Dispatchers.IO) {
-                    Feed(clipReader(meta.id, after, after.inS, w, h, fps), starts[i + 1], fps, outer).also { if (!isActive) it.close() } // given up on while opening
-                }
                 return f
+            }
+            /** Opens the next video clip to start after timeline second [t], and lets go of any other opened ahead. */
+            fun openAhead(t: Double) {
+                val i = d.clips.indices.firstOrNull { starts[it] > t + .001 && d.clips[it].kind == CLIP_VIDEO } ?: -1
+                val next = d.clips.getOrNull(i)
+                for (id in opening.keys - setOfNotNull(next?.id)) opening.remove(id)?.let { a -> if (a.isCompleted) launch { runCatching { a.await() }.getOrNull()?.close() } else a.cancel() }
+                if (next == null || next.id in feeds || next.id in opening) return
+                opening[next.id] = async(Dispatchers.IO) {
+                    Feed(clipReader(meta.id, next, next.inS, w, h, fps), starts[i], fps, outer).also { if (!isActive) it.close() } // given up on while opening
+                }
             }
             var k = 0
             try {
@@ -534,7 +567,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     val late = clock() - ft
                     // fallen behind (a slow seek or decode): jump to the clock rather than show old frames
                     if (late > .1) { k = ((clock() - from) * fps).toInt(); ft = from + k / fps.toDouble() }
-                    else if (late < 0) delay((-late * 1000).toLong())
+                    else if (late < 0) { delay((-late * 1000).toLong().coerceIn(1L, 20L)); continue }
                     if (ft >= end) break
                     val m = d.mainAt(ft)
                     val want = listOfNotNull(m?.a, m?.b).filter { it.kind == CLIP_VIDEO }.map { it.id }.toSet()
@@ -542,12 +575,19 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     suspend fun pic(c: VClip?) = if (c == null || c.kind != CLIP_VIDEO) null else feedOf(d.clips.indexOfFirst { it.id == c.id }, ft).frameAt(ft)
                     val fa = pic(m?.a)
                     val fb = pic(m?.b)
+                    // stopped while these were being read: what shows stays as it was when it stopped
+                    if (!going()) { fa?.let(::releaseFrame); fb?.let(::releaseFrame); break }
+                    // after taking this frame, so a clip that is due now has taken its feed first
+                    openAhead(ft)
                     if (m?.a?.kind != CLIP_VIDEO) showFrame(null) else if (fa != null) showFrame(fa)
                     if (m?.b?.kind != CLIP_VIDEO) showNext(null) else if (fb != null) showNext(fb)
+                    playedA = m?.a?.let { it.id to (it.srcAt(ft - m.aStart) * 30).toLong() }
+                    playedB = m?.b?.let { it.id to (it.srcAt(ft - m.bStart) * 30).toLong() }
                     playhead = ft
                     k++
                 }
-                if (going()) { playback.stop(); playhead = min(playhead, end) }
+                // played to the end: the playhead rests on the last frame, so playing again starts from the top
+                if (going()) { playback.stop(); playhead = min(end, max(playhead, end - 1.0 / fps)) }
             } finally {
                 withContext(NonCancellable) {
                     feeds.values.forEach { it.close() }

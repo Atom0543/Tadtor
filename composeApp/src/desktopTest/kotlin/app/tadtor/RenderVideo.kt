@@ -17,6 +17,7 @@ import app.tadtor.video.VClip
 import app.tadtor.video.VIDEO_DOC
 import app.tadtor.video.VideoDoc
 import app.tadtor.video.VideoEditor
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.jetbrains.skia.EncodedImageFormat
@@ -31,23 +32,26 @@ class RenderVideo {
     private val out = File("build/screens").apply { mkdirs() }
 
     private var clock = 0L
+    // one thread draws and runs the editor's coroutines, as the window's does, so work finishing on another thread
+    // never handles input at the same time as the test
+    private val ui = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private fun <T> onUi(f: () -> T): T = runBlocking(ui) { f() }
 
     private fun ImageComposeScene.settle(frames: Int = 40) {
-        repeat(frames) { render(clock); clock += 50_000_000L; Thread.sleep(40) }
+        repeat(frames) { onUi { render(clock) }; clock += 50_000_000L; Thread.sleep(40) }
     }
 
-    private fun ImageComposeScene.shot(name: String) = File(out, "$name.png").writeBytes(render(clock).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+    private fun ImageComposeScene.shot(name: String) = File(out, "$name.png").writeBytes(onUi { render(clock) }.encodeToData(EncodedImageFormat.PNG)!!.bytes)
 
     private fun ImageComposeScene.click(x: Float, y: Float) {
-        sendPointerEvent(PointerEventType.Press, Offset(x, y))
-        sendPointerEvent(PointerEventType.Release, Offset(x, y))
+        onUi { sendPointerEvent(PointerEventType.Press, Offset(x, y)); sendPointerEvent(PointerEventType.Release, Offset(x, y)) }
         settle(10)
     }
 
     private fun ImageComposeScene.drag(x0: Float, y: Float, x1: Float, y1: Float = y) {
-        sendPointerEvent(PointerEventType.Press, Offset(x0, y))
-        for (i in 1..10) { sendPointerEvent(PointerEventType.Move, Offset(x0 + (x1 - x0) * i / 10, y + (y1 - y) * i / 10)); settle(1) }
-        sendPointerEvent(PointerEventType.Release, Offset(x1, y1))
+        onUi { sendPointerEvent(PointerEventType.Press, Offset(x0, y)) }
+        for (i in 1..10) { onUi { sendPointerEvent(PointerEventType.Move, Offset(x0 + (x1 - x0) * i / 10, y + (y1 - y) * i / 10)) }; settle(1) }
+        onUi { sendPointerEvent(PointerEventType.Release, Offset(x1, y1)) }
         settle(10)
     }
 
@@ -71,7 +75,7 @@ class RenderVideo {
             audio = listOf(AudioClip("a", v, "เสียงคลิป", 0.0, 4.0, 4.0, 0.0, 0, vol = listOf(app.tadtor.audio.VolKey(.5, 1f), app.tadtor.audio.VolKey(3.0, .3f)))),
         )
         Store.writeProjectFile(meta, VIDEO_DOC, json.encodeToString(doc))
-        ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } }.use { scene ->
+        onUi { ImageComposeScene(1536, 800, Density(1f), coroutineContext = ui) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } } }.use { scene ->
             scene.settle()
             scene.shot("video-editor")
             scene.click(163f, 80f)
@@ -132,13 +136,13 @@ class RenderVideo {
             scene.click(1511f, 527f)
             scene.shot("video-full")
         }
-        ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { NewVideoDialog({}, {}, {}) } }.use { scene ->
+        onUi { ImageComposeScene(1536, 800, Density(1f), coroutineContext = ui) { TadtorTheme(LANG_TH) { NewVideoDialog({}, {}, {}) } } }.use { scene ->
             scene.settle(10)
             scene.click(768f, 380f)
             scene.shot("video-new")
         }
         // the cover tile at the head of the video row opens the cover picker
-        ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } }.use { scene ->
+        onUi { ImageComposeScene(1536, 800, Density(1f), coroutineContext = ui) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } } }.use { scene ->
             scene.settle(40)
             scene.click(38f, 725f)
             scene.settle(40)
@@ -150,14 +154,14 @@ class RenderVideo {
             app.tadtor.video.Sub("s1", 0.0, 2.0, "วันนี้พวกเราจะพาทุกคนไปเที่ยวทะเลที่สวยที่สุดในประเทศไทย อากาศดีมากและน้ำทะเลใส"),
             app.tadtor.video.Sub("s2", 2.0, 1.5, "ไปกันเลย!"),
         ))))
-        ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } }.use { scene ->
+        onUi { ImageComposeScene(1536, 800, Density(1f), coroutineContext = ui) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } } }.use { scene ->
             scene.settle(40)
             scene.click(150f, 592f)
             scene.settle(20)
             scene.shot("video-subs")
         }
         // a phone (360 dp wide) held upright: preview on top, timeline below, panels slid up from the bar at the bottom
-        ImageComposeScene(360, 740, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } }.use { scene ->
+        onUi { ImageComposeScene(360, 740, Density(1f), coroutineContext = ui) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } } }.use { scene ->
             scene.settle(40)
             scene.shot("video-phone")
             scene.click(30f, 715f)
@@ -168,7 +172,7 @@ class RenderVideo {
             scene.shot("video-phone-edit")
         }
         val empty = app.tadtor.video.createVideoProject("ว่าง", app.tadtor.video.ASPECT_9_16)
-        ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(empty, emptyList(), {}, {}) } }.use { scene ->
+        onUi { ImageComposeScene(1536, 800, Density(1f), coroutineContext = ui) { TadtorTheme(LANG_TH) { VideoEditor(empty, emptyList(), {}, {}) } } }.use { scene ->
             scene.settle()
             scene.click(120f, 646f)
             scene.shot("video-empty-add")

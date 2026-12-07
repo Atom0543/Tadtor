@@ -81,27 +81,44 @@ class PlaybackTest {
             scene.run(2500)
             scene.shot("play-0-still")
             scene.click(1241f, 527f)
-            // sample the picture over and over while it plays through both transitions (the first second is the still picture)
+            // sample the picture over and over while it plays through both transitions. It waits for the sound to start
+            // (how long depends on the machine), so counting starts when the still picture first gives way
             val seen = mutableListOf<IntArray>()
             var longestWait = 0L
             val began = System.nanoTime()
+            var still: IntArray? = null
+            var moving = 0L
             var shotTaken = false
-            while (System.nanoTime() - began < 3_800_000_000L) {
+            while (System.nanoTime() - began < 8_000_000_000L && (moving == 0L || System.nanoTime() - moving < 2_400_000_000L)) {
                 val (r, waited) = scene.row()
-                if (System.nanoTime() - began > 1_100_000_000L) seen += r
                 longestWait = maxOf(longestWait, waited)
-                if (!shotTaken && System.nanoTime() - began > 2_400_000_000L) { scene.shot("play-in-slide"); shotTaken = true }
+                if (still == null) still = r
+                if (moving == 0L && !r.contentEquals(still)) moving = System.nanoTime()
+                if (moving != 0L) seen += r
+                if (!shotTaken && moving != 0L && System.nanoTime() - moving > 1_200_000_000L) { scene.shot("play-in-slide"); shotTaken = true }
                 Thread.sleep(50)
             }
             val changes = seen.zipWithNext().count { (x, y) -> !x.contentEquals(y) }
             assertTrue(seen.size >= 5 && changes == seen.size - 1, "the video stood still: $changes changes in ${seen.size} samples")
             assertTrue(longestWait < 100_000_000L, "playing held the window's thread for ${longestWait / 1_000_000} ms")
-            // let it play out, start again from the top, pause in the middle of the slide (about 2.5 s): both clips stay on screen
-            scene.run(1000)
+            // let it play out, start again from the top, pause in the middle of the slide (about 2.5 s, after the wait for the sound): both clips stay on screen
+            // played to the end once the picture holds still (when depends on how long the sound took to start)
+            var last = scene.row().first
+            val ending = System.nanoTime()
+            while (System.nanoTime() - ending < 6_000_000_000L) {
+                scene.run(300)
+                val now = scene.row().first
+                if (now.contentEquals(last)) break
+                last = now
+            }
             scene.click(1241f, 527f)
-            scene.run(2500)
+            scene.run(3200)
             scene.click(1241f, 527f)
+            // paused: the picture stays exactly as it stopped, not swapped for a new decode of about the same frame
+            scene.run(100)
+            val stopped = scene.row().first
             scene.run(1500)
+            assertTrue(stopped.contentEquals(scene.row().first), "the picture changed after pausing")
             scene.shot("play-paused-in-slide")
             // play on, and jump back into the slide while it plays (2.2 s on the ruler)
             scene.click(1241f, 527f)

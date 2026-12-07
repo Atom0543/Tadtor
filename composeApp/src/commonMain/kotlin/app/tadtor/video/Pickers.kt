@@ -94,12 +94,17 @@ private val iconGroups = listOf(
     "Maps" to "แผนที่", "Home" to "บ้าน", "Household" to "ของใช้", "Hardware" to "อุปกรณ์", "Android" to "มือถือ", "Privacy" to "ความปลอดภัย", "Actions" to "การกระทำ",
 )
 
-/** Every logo and symbol, searchable and by category; a click puts one on the video. */
+/**
+ * Every logo and symbol, searchable and by category; a click puts one on the video. A motion picked above the
+ * icons plays on all of them, and the icon put in moves that way by itself.
+ */
 @Composable
-fun StickerShelf(onPick: (Sticker) -> Unit) {
+fun StickerShelf(onPick: (Sticker, Int) -> Unit) {
     var query by remember { mutableStateOf("") }
     // 0 everything, 1 brand logos, then [iconGroups]
     var group by remember { mutableStateOf(0) }
+    var motion by remember { mutableStateOf(LOOP_NONE) }
+    val time = clockSeconds()
     val brands = Stickers.brands
     val icons = Stickers.icons
     val shown = remember(query, group, brands, icons) {
@@ -110,14 +115,16 @@ fun StickerShelf(onPick: (Sticker) -> Unit) {
     Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SearchBox(query, tr("ค้นหา เช่น heart, youtube", "Search: heart, youtube…"), { query = it }, Modifier.fillMaxWidth())
         Chips(listOf(tr("ทั้งหมด", "All"), tr("โลโก้แบรนด์", "Brand logos")) + iconGroups.map { tr(it.second, it.first) }, group) { group = it }
-        Text(tr("${shown.size} แบบ · คลิกเพื่อใส่ เปลี่ยนสีได้ที่แผงขวา", "${shown.size} · click to insert; change its colour on the right"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+        Text(tr("ท่าขยับ", "Motion"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
+        Chips(motionNames(), motion) { motion = it }
+        Text(tr("${shown.size} แบบ · คลิกเพื่อใส่ เปลี่ยนสีและท่าขยับได้ที่แผงขวา", "${shown.size} · click to insert; change its colour and motion on the right"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
         LazyVerticalGrid(GridCells.Fixed(4), Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shown, key = { it.id }) { s ->
                 val img by produceState<ImageBitmap?>(null, s.id) { value = withContext(Dispatchers.Default) { Stickers.render(s.id, s.color, 96) } }
                 Box(
-                    Modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2C33)).clickable { onPick(s) }.padding(12.dp),
+                    Modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2C33)).clickable { onPick(s, motion) }.padding(14.dp),
                     contentAlignment = Alignment.Center,
-                ) { img?.let { Image(it, s.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
+                ) { img?.let { Image(it, s.name, Modifier.fillMaxSize().looping(motion, time), contentScale = ContentScale.Fit) } }
             }
         }
     }

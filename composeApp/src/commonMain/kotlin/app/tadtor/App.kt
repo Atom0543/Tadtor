@@ -25,6 +25,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,7 +88,7 @@ fun App() {
         ffmpegExe = ffmpeg
     }
 
-    TadtorTheme(settings.lang) {
+    TadtorTheme(settings.lang) { CompositionLocalProvider(LocalSettings provides settings) {
         val names = listOf("", tr("วิดีโอ", "Video"), tr("เสียง", "Audio"), tr("รูปภาพ", "Image"))
         val open = current
         val home = { projects = Store.listProjects(); startFiles = emptyList(); screen = SCREEN_HOME }
@@ -143,7 +146,7 @@ fun App() {
                 },
             )
         }
-    }
+    } }
 }
 
 /** Top bar of every screen except home: back, title, then the screen's own actions. */
@@ -176,7 +179,7 @@ fun BackBar(title: String, onBack: () -> Unit, dot: Color? = null, onTitle: (() 
 internal fun SettingsScreen(settings: Settings, ffmpeg: String?, onBack: () -> Unit, onChange: (Settings) -> Unit) {
     Column(Modifier.fillMaxSize().background(Palette.ground)) {
         BackBar(tr("ตั้งค่า", "Settings"), onBack)
-        Box(Modifier.fillMaxWidth().padding(top = 32.dp), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 32.dp, bottom = 32.dp), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 32.dp)) {
                 Text(tr("ภาษา", "Language"), style = MaterialTheme.typography.titleMedium)
                 Text(tr("ภาษาของเมนูและข้อความทั้งแอป", "Language for menus and text across the app"), style = MaterialTheme.typography.bodyMedium, color = Palette.textDim)
@@ -195,6 +198,8 @@ internal fun SettingsScreen(settings: Settings, ffmpeg: String?, onBack: () -> U
 
 @Composable
 private fun DesktopSettings(settings: Settings, ffmpeg: String?, onChange: (Settings) -> Unit) {
+    WheelSettings(settings, onChange)
+    ShortcutSettings(settings, onChange)
     Spacer(Modifier.height(32.dp))
     Text("FFmpeg", style = MaterialTheme.typography.titleMedium)
     Text(

@@ -60,6 +60,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -248,6 +253,43 @@ fun EffectSection(o: Overlay, onChange: (Overlay) -> Unit) {
     if (o.animIn != ANIM_NONE || o.animOut != ANIM_NONE) {
         PanelSection(tr("ความยาวเอฟเฟกต์", "Effect length")) {
             NumberField(tr("วินาที", "Sec"), o.animDur, { v -> onChange(o.copy(animDur = v)) }, { v -> onChange(o.copy(animDur = v)) }, Modifier.fillMaxWidth(), suffix = "s", step = .02f, min = .1f, max = 5f, decimals = 2)
+        }
+    }
+}
+
+/** Names of the loop motions, in [LOOP_NONE]..[LOOP_SWAY] order. */
+@Composable
+fun motionNames() = listOf(
+    tr("ไม่ขยับ", "Still"), tr("เด้ง", "Bounce"), tr("หมุน", "Spin"), tr("เต้นตุบ", "Pulse"), tr("ส่าย", "Wiggle"), tr("ลอย", "Float"),
+    tr("สั่น", "Shake"), tr("แกว่ง", "Swing"), tr("กะพริบ", "Blink"), tr("เยลลี่", "Jelly"), tr("โยกซ้ายขวา", "Sway"),
+)
+
+/** Seconds since this was first shown, counted on every frame; for moving previews. */
+@Composable
+fun clockSeconds(): State<Double> = produceState(0.0) {
+    val start = withFrameNanos { it }
+    while (true) withFrameNanos { value = (it - start) / 1e9 }
+}
+
+/** Plays loop motion [loop] on this element, [time] seconds in (read only while drawing, so only the layer redraws). */
+fun Modifier.looping(loop: Int, time: State<Double>): Modifier = if (loop == LOOP_NONE) this else graphicsLayer {
+    val m = loopMotion(loop, time.value, size.width, size.height)
+    translationX = m.dx
+    translationY = m.dy
+    rotationZ = m.turn
+    scaleX = m.sx
+    scaleY = m.sy
+    alpha = m.alpha
+    transformOrigin = if (m.fromTop) TransformOrigin(.5f, 0f) else TransformOrigin.Center
+}
+
+/** The ready-made motion of an icon and how fast it goes. */
+@Composable
+fun MotionSection(o: Overlay, onChange: (Overlay) -> Unit) {
+    PanelSection(tr("ท่าขยับ", "Motion")) { ChoiceRow("", motionNames(), o.loop) { onChange(o.copy(loop = it)) } }
+    if (o.loop != LOOP_NONE) {
+        PanelSection(tr("ความเร็ว", "Speed")) {
+            NumberField(tr("รอบ/วินาที", "Rounds/s"), o.loopSpeed, { v -> onChange(o.copy(loopSpeed = v)) }, { v -> onChange(o.copy(loopSpeed = v)) }, Modifier.fillMaxWidth(), step = .1f, min = .1f, max = 5f, decimals = 1)
         }
     }
 }

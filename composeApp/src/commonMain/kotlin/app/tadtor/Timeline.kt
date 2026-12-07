@@ -5,6 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
+import kotlin.time.TimeSource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,7 +109,9 @@ private val steps = doubleArrayOf(.1, .2, .5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 6
 
 /**
  * Lanes of blocks over a time ruler, with a playhead. Drag a block to move it, its edges to trim it,
- * the ruler to scrub. Ctrl+click adds to the selection. Mouse wheel scrolls, Shift+wheel scrolls sideways, Ctrl+wheel zooms; on a touch screen a finger on empty space scrolls and two fingers zoom.
+ * the ruler or the playhead line to scrub; near either side a drag scrolls the view by itself. Ctrl+click adds to the selection.
+ * The wheel scrolls sideways (up and down with Shift), or the other way round when the setting says so; Ctrl+wheel zooms.
+ * On a touch screen a finger on empty space scrolls and two fingers zoom. A playhead that runs out of view turns the page.
  * Drags report live (`commit` false) then once at the end (`commit` true); trim deltas are measured
  * from where the drag started.
  */
@@ -127,9 +132,15 @@ fun Timeline(
     var pps by remember { mutableStateOf(60f * dens) }
     var scrollX by remember { mutableStateOf(0f) }
     var scrollY by remember { mutableStateOf(0f) }
-    var ghost by remember { mutableStateOf<Pair<String, Float>?>(null) }
+    // the block being reordered and the timeline second under the pointer
+    var ghost by remember { mutableStateOf<Pair<String, Double>?>(null) }
+    var hoverHead by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var tip by remember { mutableStateOf(false) }
+    LaunchedEffect(hoverHead) { tip = false; if (hoverHead) { delay(500); tip = true } }
     val lanesNow by rememberUpdatedState(lanes)
     val playNow by rememberUpdatedState(playhead)
+    val wheelPans by rememberUpdatedState(LocalSettings.current.wheelPans)
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier.background(Palette.panel).clipToBounds()) {
         val labelW = with(androidx.compose.ui.platform.LocalDensity.current) { 76.dp.toPx() }
@@ -146,7 +157,15 @@ fun Timeline(
         fun keyX(bx: Float, w: Float, m: Double) = (bx + (m * pps).toFloat()).let { if (w > (grip + keyR) * 2) it.coerceIn(bx + grip + keyR, bx + w - grip - keyR) else it }
         // a key sits mid-block, or on the volume line of a sound ([y]/[ih] the block's inner top and height)
         fun keyY(y: Float, ih: Float, item: TItem, m: Double) = item.gain.firstOrNull { abs(it.first - m) < 1e-6 }?.let { y + ih - (it.second / 2f).coerceIn(0f, 1f) * ih } ?: (y + ih / 2)
-        fun tOf(x: Float) = max(0.0, ((x - labelW + scrollX) / pps).toDouble())
+        fun tRaw(x: Float) = ((x - labelW + scrollX) / pps).toDouble()
+        fun tOf(x: Float) = max(0.0, tRaw(x))
+        // while playing (or after a jump), a playhead leaving the view turns the page so it shows near the left again
+        val viewW = constraints.maxWidth.toFloat()
+        val followPad = with(androidx.compose.ui.platform.LocalDensity.current) { 24.dp.toPx() }
+        LaunchedEffect(playhead) {
+            val px = xOf(playhead)
+            if (!scrubbing && (px < labelW || px > viewW - followPad)) scrollX = max(0f, (playhead * pps).toFloat() - (viewW - labelW) * .15f)
+        }
         fun laneTop(i: Int) = rulerH - scrollY + laneHsNow.take(i).sum()
         fun laneAt(y: Float): Int {
             var top = rulerH - scrollY
@@ -166,8 +185,11 @@ fun Timeline(
                                 val t = tOf(ch.position.x)
                                 pps = (pps * if (d.y < 0) 1.2f else 1 / 1.2f).coerceIn(4f * dens, 600f * dens)
                                 scrollX = max(0f, (t * pps).toFloat() - (ch.position.x - labelW))
-                            } else if (ev.keyboardModifiers.isShiftPressed || abs(d.x) > abs(d.y)) {
-                                scrollX = max(0f, scrollX + (if (abs(d.x) > abs(d.y)) d.x else d.y) * 40f)
+                            } else if (abs(d.x) > abs(d.y)) {
+                                // a trackpad or tilting wheel going sideways
+                                scrollX = max(0f, scrollX + d.x * 40f)
+                            } else if (wheelPans != ev.keyboardModifiers.isShiftPressed) {
+                                scrollX = max(0f, scrollX + d.y * 40f)
                             } else {
                                 val total = laneHsNow.sum()
                                 scrollY = (scrollY + d.y * 40f).coerceIn(0f, max(0f, total - (size.height - rulerH)))
@@ -175,7 +197,11 @@ fun Timeline(
                             ch.consume()
                             continue
                         }
+                        // resting the mouse on the playhead shows its time
+                        if ((ev.type == PointerEventType.Move || ev.type == PointerEventType.Enter) && !ch.pressed) { hoverHead = ch.position.x >= labelW && abs(ch.position.x - xOf(playNow)) <= 5.dp.toPx(); continue }
+                        if (ev.type == PointerEventType.Exit) { hoverHead = false; continue }
                         if (ev.type != PointerEventType.Press || !ch.pressed) continue
+                        hoverHead = false
                         val p0 = ch.position
                         var action = ACT_NONE
                         var target: TItem? = null
@@ -193,7 +219,9 @@ fun Timeline(
                         val keyHit = lanesNow.getOrNull(keyLane)?.items
                             ?.firstNotNullOfOrNull { item -> item.marks.firstOrNull { m -> abs(keyX(xOf(item.start), (item.length * pps).toFloat(), m) - p0.x) <= keyR && abs(keyY(laneTop(keyLane) + 3f, laneHsNow[keyLane] - 6f, item, m) - p0.y) <= keyR + 2f }?.let { item to it } }
                         if (keyHit != null) { onSelect(keyHit.first.id, additive); onSeek(keyHit.first.start + keyHit.second); ch.consume(); continue }
-                        if (p0.y < rulerH) {
+                        // the playhead line itself can be taken and dragged, over the blocks too (wider for a finger)
+                        val onHead = abs(p0.x - xOf(playNow)) <= (if (ch.type == PointerType.Touch) 16 else 5).dp.toPx()
+                        if (onHead || p0.y < rulerH) {
                             action = ACT_SEEK
                         } else {
                             lane0 = laneAt(p0.y)
@@ -217,9 +245,14 @@ fun Timeline(
                                 else ACT_MOVE
                             }
                         }
-                        if (action == ACT_SEEK) onSeek(tOf(p0.x))
+                        if (action == ACT_SEEK && !onHead) onSeek(tOf(p0.x))
+                        if (action == ACT_SEEK) scrubbing = true
                         ch.consume()
                         val t = target
+                        // drags count in timeline seconds, so they stay under the pointer while the view scrolls by itself
+                        val t0 = tRaw(p0.x)
+                        var pos = p0
+                        var tick = TimeSource.Monotonic.markNow()
                         // snap targets: the playhead and every other block's edges
                         val snaps = mutableListOf(playNow, 0.0)
                         lanesNow.forEach { ln -> ln.items.forEach { if (it.id != t?.id) { snaps += it.start; snaps += it.start + it.length } } }
@@ -233,41 +266,59 @@ fun Timeline(
                         var dl = 0.0
                         var dr = 0.0
                         while (true) {
-                            val e = awaitPointerEvent()
-                            val c = e.changes.firstOrNull { it.id == ch.id } ?: break
-                            if (!c.pressed) break
-                            val down = e.changes.filter { it.pressed }
-                            // two fingers on empty space or the ruler: spread to zoom, slide to scroll
-                            if (down.size >= 2 && (action == ACT_SEEK || action == ACT_PAN)) {
+                            // a tick every 16 ms even when the pointer rests, so the view keeps scrolling at an edge
+                            val e = withTimeoutOrNull(16) { awaitPointerEvent() }
+                            if (e != null) {
+                                val c = e.changes.firstOrNull { it.id == ch.id } ?: break
+                                if (!c.pressed) break
+                                val down = e.changes.filter { it.pressed }
+                                // two fingers on empty space or the ruler: spread to zoom, slide to scroll
+                                if (down.size >= 2 && (action == ACT_SEEK || action == ACT_PAN)) {
+                                    moved = true
+                                    val a = down[0]
+                                    val b = down[1]
+                                    val span = abs(a.position.x - b.position.x)
+                                    val span0 = abs(a.previousPosition.x - b.previousPosition.x)
+                                    val mid = (a.position.x + b.position.x) / 2
+                                    val at = tOf((a.previousPosition.x + b.previousPosition.x) / 2)
+                                    if (span0 > 10f) pps = (pps * span / span0).coerceIn(4f * dens, 600f * dens)
+                                    scrollX = max(0f, (at * pps).toFloat() - (mid - labelW))
+                                    down.forEach { it.consume() }
+                                    continue
+                                }
+                                c.consume()
+                                if (!moved && abs(c.position.x - p0.x) < 3.dp.toPx() && abs(c.position.y - p0.y) < 3.dp.toPx()) continue
                                 moved = true
-                                val a = down[0]
-                                val b = down[1]
-                                val span = abs(a.position.x - b.position.x)
-                                val span0 = abs(a.previousPosition.x - b.previousPosition.x)
-                                val mid = (a.position.x + b.position.x) / 2
-                                val at = tOf((a.previousPosition.x + b.previousPosition.x) / 2)
-                                if (span0 > 10f) pps = (pps * span / span0).coerceIn(4f * dens, 600f * dens)
-                                scrollX = max(0f, (at * pps).toFloat() - (mid - labelW))
-                                down.forEach { it.consume() }
-                                continue
-                            }
-                            c.consume()
-                            val dx = c.position.x - p0.x
-                            if (!moved && abs(dx) < 3.dp.toPx() && abs(c.position.y - p0.y) < 3.dp.toPx()) continue
-                            moved = true
-                            val dt = (dx / pps).toDouble()
+                                if (action == ACT_PAN) {
+                                    val d = c.position - c.previousPosition
+                                    scrollX = max(0f, scrollX - d.x)
+                                    scrollY = (scrollY - d.y).coerceIn(0f, max(0f, laneHsNow.sum() - (size.height - rulerH)))
+                                    continue
+                                }
+                                pos = c.position
+                            } else if (!moved || action == ACT_PAN) continue
+                            // near either side the view scrolls by itself, faster the closer the pointer is to the edge,
+                            // and not much past the last block
+                            val zone = 40.dp.toPx()
+                            val secs = min(.05f, tick.elapsedNow().inWholeMicroseconds / 1e6f)
+                            tick = TimeSource.Monotonic.markNow()
+                            val push = if (pos.x < labelW + zone) -min(1f, (labelW + zone - pos.x) / zone)
+                                else if (pos.x > size.width - zone) min(1f, (pos.x - (size.width - zone)) / zone)
+                                else 0f
+                            if (push != 0f) {
+                                val far = lanesNow.maxOfOrNull { ln -> ln.items.maxOfOrNull { it.start + it.length } ?: 0.0 } ?: 0.0
+                                val limit = max(scrollX, (far * pps).toFloat() + zone * 2 - (size.width - labelW))
+                                scrollX = (scrollX + push * 900.dp.toPx() * secs).coerceIn(0f, max(0f, limit))
+                            } else if (e == null) continue
+                            val dt = tRaw(pos.x) - t0
                             if (action == ACT_SEEK) {
-                                onSeek(tOf(c.position.x))
-                            } else if (action == ACT_PAN) {
-                                val d = c.position - c.previousPosition
-                                scrollX = max(0f, scrollX - d.x)
-                                scrollY = (scrollY - d.y).coerceIn(0f, max(0f, laneHsNow.sum() - (size.height - rulerH)))
+                                onSeek(tOf(pos.x))
                             } else if (t != null && action == ACT_MOVE) {
                                 var s = max(0.0, t.start + dt)
                                 val sStart = snap(s)
                                 val sEnd = snap(s + t.length) - t.length
                                 s = if (abs(sStart - s) <= abs(sEnd - s)) sStart else sEnd
-                                val over = laneAt(c.position.y)
+                                val over = laneAt(pos.y)
                                 if (over >= 0 && lanesNow[over].kind == lanesNow[lane0].kind && !lanesNow[over].magnetic) lastLane = over
                                 lastStart = max(0.0, s)
                                 onMove(t.id, lastStart, lastLane, false)
@@ -280,9 +331,10 @@ fun Timeline(
                                 dr = dr.coerceIn(-(t.length - 0.1), t.rightRoom)
                                 onTrim(t.id, 0.0, dr, false)
                             } else if (t != null && action == ACT_REORDER) {
-                                ghost = t.id to c.position.x
+                                ghost = t.id to tRaw(pos.x)
                             }
                         }
+                        scrubbing = false
                         if (moved && t != null) {
                             if (action == ACT_MOVE) onMove(t.id, lastStart, lastLane, true)
                             else if (action == ACT_TRIM_L || action == ACT_TRIM_R) onTrim(t.id, dl, dr, true)
@@ -291,8 +343,7 @@ fun Timeline(
                                 ghost = null
                                 if (g != null) {
                                     val others = lanesNow[lane0].items.filter { it.id != t.id }
-                                    val at = tOf(g.second)
-                                    onReorder(t.id, others.count { it.start + it.length / 2 < at })
+                                    onReorder(t.id, others.count { it.start + it.length / 2 < g.second })
                                 }
                             }
                         }
@@ -336,8 +387,8 @@ fun Timeline(
                         val y = top + 3f
                         val ih = h - 6f
                         val sel = it.id in selected
-                        val ghostX = ghost?.takeIf { g -> g.first == it.id }?.second
-                        val bx = if (ghostX != null) ghostX - w / 2 else x
+                        val ghostT = ghost?.takeIf { g -> g.first == it.id }?.second
+                        val bx = if (ghostT != null) xOf(ghostT) - w / 2 else x
                         drawRoundRect(it.color.copy(alpha = if (it.muted) .25f else .55f), Offset(bx, y), Size(w, ih), CornerRadius(6f))
                         clipRect(bx, y, bx + w, y + ih) {
                             val th = it.strip?.frames?.first() ?: it.thumb
@@ -441,6 +492,18 @@ fun Timeline(
                 drawLine(Palette.accent, Offset(px, 0f), Offset(px, size.height), 2f)
                 val head = Path().apply { moveTo(px - 6f, 0f); lineTo(px + 6f, 0f); lineTo(px + 6f, 10f); lineTo(px, 16f); lineTo(px - 6f, 10f); close() }
                 drawPath(head, Palette.accent)
+                // its time, while it is dragged or the mouse rests on it, beside the head and inside the view
+                if (tip || scrubbing) {
+                    val label = measurer.measure(fmtTime(playhead), TextStyle(color = Palette.ground, fontSize = 11.sp))
+                    val padH = 6.dp.toPx()
+                    val bw = label.size.width + padH * 2
+                    val bh = label.size.height + 4.dp.toPx()
+                    val right = px + 10.dp.toPx()
+                    val bx = (if (right + bw > size.width) px - 10.dp.toPx() - bw else right).coerceAtLeast(labelW)
+                    val by = (rulerH - bh) / 2
+                    drawRoundRect(Palette.accent, Offset(bx, by), Size(bw, bh), CornerRadius(4.dp.toPx()))
+                    drawText(label, topLeft = Offset(bx + padH, by + 2.dp.toPx()))
+                }
             }
         }
     }

@@ -13,9 +13,14 @@ import app.tadtor.TextSpec
 import app.tadtor.image.ImageDoc
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 const val ASPECT_16_9 = 0
 const val ASPECT_9_16 = 1
@@ -132,13 +137,28 @@ const val ANIM_POP = 3
 const val ANIM_WIPE = 4
 const val ANIM_TYPE = 5
 
+// a motion that repeats all the time the overlay shows (ready-made, no keys needed)
+const val LOOP_NONE = 0
+const val LOOP_BOUNCE = 1
+const val LOOP_SPIN = 2
+const val LOOP_PULSE = 3
+const val LOOP_WIGGLE = 4
+const val LOOP_FLOAT = 5
+const val LOOP_SHAKE = 6
+const val LOOP_SWING = 7
+const val LOOP_BLINK = 8
+const val LOOP_JELLY = 9
+const val LOOP_SWAY = 10
+const val LOOP_COUNT = 11
+
 /**
  * Something over the video from timeline second [at] for [length] seconds, on row [lane] (higher rows on top):
  * a picture ([src]), a text ([text]), a built-in sticker ([sticker] in [tint]) or a video ([src], played from source second [inS] of [srcLen], with its own sound when [hasAudio]).
  * With one key it stands still; with more it moves between them. [group] keeps the image project it was made
  * from (its layers' pictures copied into this project) so it can be split back into separate pictures.
  * Overlays sharing a non-empty [gid] are grouped: picked and moved together.
- * [animIn]/[animOut] are entrance and exit effects lasting [animDur] seconds.
+ * [animIn]/[animOut] are entrance and exit effects lasting [animDur] seconds. [loop] is a motion repeated
+ * the whole time it shows, one round every second divided by [loopSpeed].
  */
 @Serializable
 data class Overlay(
@@ -159,6 +179,8 @@ data class Overlay(
     val animIn: Int = ANIM_NONE,
     val animOut: Int = ANIM_NONE,
     val animDur: Float = .5f,
+    val loop: Int = LOOP_NONE,
+    val loopSpeed: Float = 1f,
     val inS: Double = 0.0,
     val srcLen: Double = 0.0,
     val hasAudio: Boolean = false,
@@ -345,6 +367,35 @@ private fun backOut(p: Float): Float {
     return 1f + (c1 + 1f) * q * q * q + c1 * q * q
 }
 
+/**
+ * How a loop motion moves an item: shift ([dx], [dy]), turn in degrees (about its top when [fromTop], else its middle),
+ * stretch ([sx], [sy]) and see-through ([alpha]).
+ */
+class Motion(val dx: Float = 0f, val dy: Float = 0f, val turn: Float = 0f, val sx: Float = 1f, val sy: Float = 1f, val alpha: Float = 1f, val fromTop: Boolean = false)
+
+private val still = Motion()
+
+/** Loop motion [loop] of a [w]x[h] item, [s] rounds in (one round is one second at normal speed). */
+fun loopMotion(loop: Int, s: Double, w: Float, h: Float): Motion {
+    val wave = sin(2 * PI * s).toFloat()
+    val wave2 = sin(4 * PI * s).toFloat()
+    return if (loop == LOOP_BOUNCE) {
+        // up and down, a little squashed where it lands
+        val up = abs(sin(PI * s)).toFloat()
+        val squash = max(0f, .2f - up) / .2f * .08f
+        Motion(dy = -up * h * .25f, sx = 1f + squash, sy = 1f - squash)
+    } else if (loop == LOOP_SPIN) Motion(turn = 360f * (s - floor(s)).toFloat())
+    else if (loop == LOOP_PULSE) max(0f, wave2).let { Motion(sx = 1f + .12f * it, sy = 1f + .12f * it) }
+    else if (loop == LOOP_WIGGLE) Motion(turn = 10f * wave2)
+    else if (loop == LOOP_FLOAT) Motion(dy = -wave * h * .08f)
+    else if (loop == LOOP_SHAKE) Motion(dx = sin(12 * PI * s).toFloat() * w * .03f)
+    else if (loop == LOOP_SWING) Motion(turn = 16f * wave, fromTop = true)
+    else if (loop == LOOP_BLINK) Motion(alpha = .3f + .35f * (1f + cos(2 * PI * s).toFloat()))
+    else if (loop == LOOP_JELLY) Motion(sx = 1f + .1f * wave2, sy = 1f - .1f * wave2)
+    else if (loop == LOOP_SWAY) Motion(dx = wave * w * .15f)
+    else still
+}
+
 /** Where a video overlay's current frame sits in the picture map. */
 val Overlay.videoKey get() = "@$id"
 
@@ -377,11 +428,14 @@ fun DrawScope.drawOverlays(doc: VideoDoc, t: Double, images: Map<String, ImageBi
         else if (effect == ANIM_SLIDE) { dy = (1f - e) * k.h * .8f; alpha *= p }
         else if (effect == ANIM_POP) { grow = .3f + .7f * backOut(p); alpha *= min(1f, p * 3f) }
         else if (effect == ANIM_WIPE || (effect == ANIM_TYPE && !typing)) reveal = e
+        val m = if (o.loop != LOOP_NONE) loopMotion(o.loop, local * o.loopSpeed, k.w, k.h) else still
+        alpha *= m.alpha
         val pivot = Offset(k.x, k.y)
         withTransform({
-            translate(0f, dy)
+            translate(m.dx, dy + m.dy)
             rotate(k.rotation, pivot)
-            scale((if (k.flipH) -1f else 1f) * grow, (if (k.flipV) -1f else 1f) * grow, pivot)
+            if (m.turn != 0f) rotate(m.turn, if (m.fromTop) Offset(k.x, k.y - k.h / 2) else pivot)
+            scale((if (k.flipH) -1f else 1f) * grow * m.sx, (if (k.flipV) -1f else 1f) * grow * m.sy, pivot)
         }) {
             val left = k.x - k.w / 2
             val top = k.y - k.h / 2

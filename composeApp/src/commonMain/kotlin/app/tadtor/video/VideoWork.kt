@@ -197,7 +197,7 @@ private fun VideoDoc.frameCounts(fps: Int): List<Int> {
 
 /** Overlay [o] looks different from one frame to the next at [t]: it moves by keys, or plays its in/out animation. */
 private fun Overlay.changingAt(t: Double): Boolean {
-    if (animated) return true
+    if (animated || loop != LOOP_NONE) return true
     val dur = min(animDur.toDouble(), length / 2)
     return (animIn != ANIM_NONE && t - at < dur) || (animOut != ANIM_NONE && end - t < dur)
 }

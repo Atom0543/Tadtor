@@ -19,6 +19,7 @@ const val LANG_EN = 1
 
 @Serializable
 // stt*: how automatic subtitles listen (engine code, model index, language, the OpenAI key for the cloud engine)
+// wheelPans: a plain mouse wheel scrolls the timeline sideways (Shift+wheel up and down); keys: shortcuts the user changed
 data class Settings(
     val lang: Int = LANG_TH,
     val ffmpeg: String = "",
@@ -26,6 +27,8 @@ data class Settings(
     val sttModel: Int = 0,
     val sttLang: String = "th",
     val openAiKey: String = "",
+    val wheelPans: Boolean = true,
+    val keys: List<Shortcut> = emptyList(),
 )
 
 @Serializable

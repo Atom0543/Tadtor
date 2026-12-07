@@ -74,13 +74,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -134,6 +128,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import app.tadtor.LocalSettings
+import app.tadtor.actionOf
+import app.tadtor.SC_UNDO
+import app.tadtor.SC_REDO
+import app.tadtor.SC_REDO2
+import app.tadtor.SC_DELETE
 
 private const val DOC_FILE = "image.json"
 
@@ -265,6 +265,7 @@ internal fun NewImageSetup(meta: ProjectMeta, onCreate: (ImageDoc) -> Unit) {
 private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onTitle: () -> Unit) {
     val history = remember(meta.id) { History(initial) }
     val doc = history.current
+    val settings = LocalSettings.current
     var selected by remember { mutableStateOf<String?>(null) }
     // on a phone: which panel shows under the canvas; picking a layer brings up its settings
     var panel by remember { mutableStateOf(PANEL_LAYERS) }
@@ -361,10 +362,10 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
         Modifier.fillMaxSize().background(Palette.ground)
             .focusRequester(focus).focusable()
             .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) false
-                else if (e.isCtrlPressed && e.key == Key.Z && !e.isShiftPressed) { undo(); true }
-                else if (e.isCtrlPressed && (e.key == Key.Y || (e.key == Key.Z && e.isShiftPressed))) { redo(); true }
-                else if (e.key == Key.Delete && selected != null) { commit(doc.copy(layers = doc.layers.filter { it.id != selected })); selected = null; true }
+                val a = settings.actionOf(e)
+                if (a == SC_UNDO) { undo(); true }
+                else if (a == SC_REDO || a == SC_REDO2) { redo(); true }
+                else if (a == SC_DELETE && selected != null) { commit(doc.copy(layers = doc.layers.filter { it.id != selected })); selected = null; true }
                 else false
             },
     ) {

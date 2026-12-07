@@ -94,8 +94,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key as KeyCode
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
@@ -130,6 +128,7 @@ import app.tadtor.Settings
 import app.tadtor.writeTextSafely
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import app.tadtor.TItem
 import app.tadtor.TLane
 import app.tadtor.TextSpec
@@ -182,6 +181,17 @@ import kotlinx.serialization.encodeToString
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import app.tadtor.actionOf
+import app.tadtor.SC_UNDO
+import app.tadtor.SC_REDO
+import app.tadtor.SC_REDO2
+import app.tadtor.SC_PLAY
+import app.tadtor.SC_SPLIT
+import app.tadtor.SC_DELETE
+import app.tadtor.SC_START
+import app.tadtor.SC_END
+import app.tadtor.SC_BACK
+import app.tadtor.SC_NEXT
 
 private const val KIND_OVERLAY = 1
 private const val KIND_MAIN = 2
@@ -253,6 +263,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var error by remember { mutableStateOf("") }
     var renaming by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
+    // a shelf item asked to be removed while the timeline still uses it
+    var dropping by remember { mutableStateOf<MediaItem?>(null) }
     var exportOpen by remember { mutableStateOf(false) }
     // automatic subtitles: the dialog, the running job, and the listening choices kept in settings
     var autoSubOpen by remember { mutableStateOf(false) }
@@ -384,6 +396,28 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     fun commit(d: VideoDoc) { history.commit(d); save(history.current) }
     fun undo() { history.undo(); save(history.current) }
     fun redo() { history.redo(); save(history.current) }
+    /** Clips, floating items and sounds on the timeline made from shelf item [m]. */
+    fun usesOf(d: VideoDoc, m: MediaItem): Int =
+        if (m.kind == LIB_SOUND) d.audio.count { it.src == m.src }
+        else if (m.kind == LIB_VIDEO) d.clips.count { it.kind == CLIP_VIDEO && it.src == m.src } + d.overlays.count { it.kind == OV_VIDEO && it.src == m.src }
+        else d.clips.count { it.kind == CLIP_IMAGE && it.src == m.src } + d.overlays.count { it.kind == OV_PICTURE && it.group == null && it.src == m.src }
+    /** Takes shelf item [m] out of the project, with everything on the timeline made from it (undo brings it back). */
+    fun unshelve(m: MediaItem) {
+        val d = history.current
+        val next = d.copy(
+            library = d.library.filter { !(it.kind == m.kind && it.src == m.src) },
+            clips = if (m.kind == LIB_SOUND) d.clips else d.clips.filter { !(it.src == m.src && (it.kind == CLIP_VIDEO) == (m.kind == LIB_VIDEO) && it.kind != CLIP_COLOR) },
+            overlays = if (m.kind == LIB_SOUND) d.overlays else d.overlays.filter {
+                !(it.src == m.src && ((m.kind == LIB_VIDEO && it.kind == OV_VIDEO) || (m.kind == LIB_PICTURE && it.kind == OV_PICTURE && it.group == null)))
+            },
+            audio = if (m.kind == LIB_SOUND) d.audio.filter { it.src != m.src } else d.audio,
+        )
+        val ids = next.clips.map { it.id } + next.overlays.map { it.id } + next.audio.map { it.id }
+        sel = sel.filter { it in ids || it == BG_ID }.toSet()
+        commit(next)
+    }
+    /** The shelf's remove button: asks first when the timeline uses [m]. */
+    fun drop(m: MediaItem) { if (usesOf(history.current, m) > 0) dropping = m else unshelve(m) }
     fun live(d: VideoDoc, done: Boolean) { if (done) commit(d) else history.preview(d) }
 
     /** Picks [id] (its whole group), or adds/removes it with [additive]. */
@@ -762,11 +796,11 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         val img = art.text(spec) ?: return
         addOverlay(Overlay(newId(), "", spec.text, playhead, 3.0, listOf(Key(0.0, cw / 2f, ch / 2f, img.width.toFloat(), img.height.toFloat())), kind = OV_TEXT, text = spec))
     }
-    fun addSticker(s: Sticker) {
+    fun addSticker(s: Sticker, loop: Int) {
         val img = art.sticker(s.id, s.color) ?: return
         val side = min(cw, ch) * .22f
         val k = Key(0.0, cw / 2f, ch / 2f, side * img.width / max(img.width, img.height), side * img.height / max(img.width, img.height))
-        addOverlay(Overlay(newId(), "", s.name, playhead, 3.0, listOf(k), kind = OV_STICKER, sticker = s.id, tint = s.color))
+        addOverlay(Overlay(newId(), "", s.name, playhead, 3.0, listOf(k), kind = OV_STICKER, sticker = s.id, tint = s.color, loop = loop))
     }
     fun addMusic() = scope.launch {
         val paths = pickFiles(txt.getValue("music"), soundExts, multiple = true)
@@ -917,7 +951,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                                 }
                             }
                         } else {
-                            MediaTile(m, if (m.kind == LIB_VIDEO) thumbs[m.src] else images[m.src], Modifier.weight(1f).then(grab(m)), onOver = { scope.launch { place(listOf(m), over = true) } }) { scope.launch { place(listOf(m)) } }
+                            MediaTile(m, if (m.kind == LIB_VIDEO) thumbs[m.src] else images[m.src], Modifier.weight(1f).then(grab(m)), onOver = { scope.launch { place(listOf(m), over = true) } }, onRemove = { drop(m) }) { scope.launch { place(listOf(m)) } }
                         }
                     }
                     repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -942,11 +976,11 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 val pulled = sounds.filter { it.extracted }
                 if (brought.isNotEmpty()) {
                     Text(tr("เสียงที่นำเข้า", "Imported sounds"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                    for (m in brought) SoundRow(m, strong = true, grab(m)) { scope.launch { place(listOf(m)) } }
+                    for (m in brought) SoundRow(m, strong = true, grab(m), onRemove = { drop(m) }) { scope.launch { place(listOf(m)) } }
                 }
                 if (pulled.isNotEmpty()) {
                     Text(tr("เสียงที่แยกจากวิดีโอ", "Sound from videos"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                    for (m in pulled) SoundRow(m, strong = false, grab(m)) { scope.launch { place(listOf(m)) } }
+                    for (m in pulled) SoundRow(m, strong = false, grab(m), onRemove = { drop(m) }) { scope.launch { place(listOf(m)) } }
                 }
                 Text(tr("คลิกเพื่อวางที่เส้นเวลา", "Click to place at the playhead"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
             } else if (tab == TAB_TEXT) {
@@ -1015,6 +1049,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     EffectSection(over, setO)
                 } else if (over.kind == OV_STICKER) {
                     PanelSection(tr("สี", "Colour")) { ColorRow(over.tint, { setO(over.copy(tint = it)) }) }
+                    MotionSection(over, setO)
                 }
             }
         } else if (sound != null) {
@@ -1172,13 +1207,18 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     BoxWithConstraints(
         Modifier.fillMaxSize().background(Palette.ground).focusRequester(focus).focusable()
             .onKeyEvent { e ->
+                val a = settings.actionOf(e)
                 if (e.type != KeyEventType.KeyDown) false
                 else if (e.key == KeyCode.Escape && full) { leaveFull(); true }
-                else if (e.isCtrlPressed && e.key == KeyCode.Z && !e.isShiftPressed) { undo(); true }
-                else if (e.isCtrlPressed && (e.key == KeyCode.Y || (e.key == KeyCode.Z && e.isShiftPressed))) { redo(); true }
-                else if (e.key == KeyCode.Spacebar) { toggle(); true }
-                else if (e.key == KeyCode.S && !e.isCtrlPressed) { split(); true }
-                else if (e.key == KeyCode.Delete) { delete(); true }
+                else if (a == SC_UNDO) { undo(); true }
+                else if (a == SC_REDO || a == SC_REDO2) { redo(); true }
+                else if (a == SC_PLAY) { toggle(); true }
+                else if (a == SC_SPLIT) { split(); true }
+                else if (a == SC_DELETE) { delete(); true }
+                else if (a == SC_START) { seek(0.0); true }
+                else if (a == SC_END) { seek(doc.length); true }
+                else if (a == SC_BACK) { seek(playhead - 1.0 / doc.fps); true }
+                else if (a == SC_NEXT) { seek(min(doc.length, playhead + 1.0 / doc.fps)); true }
                 else false
             },
     ) {
@@ -1282,6 +1322,17 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         delay(800)
         coverImg = saveCover(meta, doc, images.toMap())
     }
+    dropping?.let { m ->
+        val n = usesOf(doc, m)
+        AlertDialog(
+            onDismissRequest = { dropping = null },
+            title = { Text(tr("เอา \"${m.name}\" ออกจากโปรเจกต์?", "Remove \"${m.name}\" from the project?")) },
+            text = { Text(tr("ไทม์ไลน์ใช้อยู่ $n ชิ้น จะถูกลบออกด้วย กดย้อนกลับ (Ctrl+Z) เพื่อเอาคืนได้", "The timeline uses it $n time(s); those go too. Undo (Ctrl+Z) brings them back.")) },
+            confirmButton = { TextButton(onClick = { dropping = null; unshelve(m) }) { Text(tr("เอาออก", "Remove"), color = Palette.danger) } },
+            dismissButton = { TextButton(onClick = { dropping = null }) { Text(tr("ยกเลิก", "Cancel")) } },
+            containerColor = Palette.raised,
+        )
+    }
     if (autoSubOpen) {
         AutoSubDialog(settings, subJob, doc.subs.isNotEmpty(), onSettings = { settings = it; Store.saveSettings(it) }, onStart = ::autoSub, onClose = { autoSubOpen = false })
     }
@@ -1344,7 +1395,7 @@ private fun AddButton(icon: ImageVector, label: String, hint: String, onClick: (
 
 /** A shelf item: click places it in the video row; the corner button ([onOver]) floats it on top of the video instead. */
 @Composable
-private fun MediaTile(m: MediaItem, thumb: ImageBitmap?, modifier: Modifier, onOver: () -> Unit, onClick: () -> Unit) {
+private fun MediaTile(m: MediaItem, thumb: ImageBitmap?, modifier: Modifier, onOver: () -> Unit, onRemove: () -> Unit, onClick: () -> Unit) {
     Box(modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2C33)).clickable(onClick = onClick)) {
         if (thumb != null) Image(thumb, m.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(if (m.kind == LIB_VIDEO) Icons.Outlined.VideoLibrary else Icons.Outlined.Image, null, Modifier.size(26.dp).align(Alignment.Center), tint = Palette.textFaint)
@@ -1356,6 +1407,10 @@ private fun MediaTile(m: MediaItem, thumb: ImageBitmap?, modifier: Modifier, onO
             Modifier.align(Alignment.TopEnd).padding(4.dp).size(24.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .6f)).clickable(onClick = onOver),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Outlined.Layers, tr("วางลอยบนวิดีโอ", "Float it on top of the video"), Modifier.size(15.dp), tint = Color.White) }
+        Box(
+            Modifier.align(Alignment.TopStart).padding(4.dp).size(24.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .6f)).clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Outlined.Close, tr("เอาออกจากโปรเจกต์", "Remove from the project"), Modifier.size(15.dp), tint = Color.White) }
     }
 }
 
@@ -1389,7 +1444,7 @@ private fun Modifier.dragOut(key: Any, onStart: (Offset) -> Unit, onMove: (Offse
 
 /** A shelf sound; [strong] for ones the user brought in, plain for ones pulled out of videos. */
 @Composable
-private fun SoundRow(m: MediaItem, strong: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun SoundRow(m: MediaItem, strong: Boolean, modifier: Modifier, onRemove: () -> Unit, onClick: () -> Unit) {
     Row(
         modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (strong) Palette.raised else Color.Transparent)
             .border(1.dp, if (strong) Palette.audio.copy(alpha = .5f) else Palette.line, RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1400,6 +1455,10 @@ private fun SoundRow(m: MediaItem, strong: Boolean, modifier: Modifier, onClick:
         Text(m.name, Modifier.weight(1f), style = if (strong) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium, color = if (strong) Palette.text else Palette.textDim, maxLines = 1)
         Gap(6)
         Text(fmtTime(m.length), style = MaterialTheme.typography.labelSmall, color = Palette.textFaint)
+        Gap(4)
+        Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Close, tr("เอาออกจากโปรเจกต์", "Remove from the project"), Modifier.size(16.dp), tint = Palette.textFaint)
+        }
     }
 }
 

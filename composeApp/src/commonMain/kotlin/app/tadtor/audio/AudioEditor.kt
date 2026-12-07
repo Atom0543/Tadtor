@@ -1,7 +1,21 @@
 package app.tadtor.audio
 
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import app.tadtor.KeyColor
+import app.tadtor.LocalSettings
+import app.tadtor.actionOf
+import app.tadtor.SC_UNDO
+import app.tadtor.SC_REDO
+import app.tadtor.SC_REDO2
+import app.tadtor.SC_PLAY
+import app.tadtor.SC_SPLIT
+import app.tadtor.SC_DELETE
+import app.tadtor.SC_START
+import app.tadtor.SC_END
+import app.tadtor.SC_BACK
+import app.tadtor.SC_NEXT
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -59,13 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.tadtor.BackBar
@@ -132,6 +140,7 @@ fun AudioEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Uni
     val initial = remember(meta.id) { Store.readProjectFile(meta.id, DOC_FILE)?.let { runCatching { json.decodeFromString<AudioDoc>(it) }.getOrNull() } ?: AudioDoc() }
     val history = remember(meta.id) { History(initial) }
     val doc = history.current
+    val settings = LocalSettings.current
     var selected by remember { mutableStateOf<String?>(null) }
     var playhead by remember { mutableStateOf(0.0) }
     val playback = remember { Playback() }
@@ -247,12 +256,17 @@ fun AudioEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Uni
     Column(
         Modifier.fillMaxSize().background(Palette.ground).focusRequester(focus).focusable()
             .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) false
-                else if (e.isCtrlPressed && e.key == Key.Z && !e.isShiftPressed) { undo(); true }
-                else if (e.isCtrlPressed && (e.key == Key.Y || (e.key == Key.Z && e.isShiftPressed))) { redo(); true }
-                else if (e.key == Key.Spacebar) { toggle(); true }
-                else if (e.key == Key.S && !e.isCtrlPressed) { split(); true }
-                else if (e.key == Key.Delete) { delete(); true }
+                // a sound has no frames: back and forward step a tenth of a second
+                val a = settings.actionOf(e)
+                if (a == SC_UNDO) { undo(); true }
+                else if (a == SC_REDO || a == SC_REDO2) { redo(); true }
+                else if (a == SC_PLAY) { toggle(); true }
+                else if (a == SC_SPLIT) { split(); true }
+                else if (a == SC_DELETE) { delete(); true }
+                else if (a == SC_START) { seek(0.0); true }
+                else if (a == SC_END) { seek(total); true }
+                else if (a == SC_BACK) { seek(max(0.0, playhead - .1)); true }
+                else if (a == SC_NEXT) { seek(min(total, playhead + .1)); true }
                 else false
             },
     ) {

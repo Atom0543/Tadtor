@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -90,6 +91,7 @@ private const val ACT_MOVE = 2
 private const val ACT_TRIM_L = 3
 private const val ACT_TRIM_R = 4
 private const val ACT_REORDER = 5
+private const val ACT_PAN = 6
 
 fun fmtTime(t: Double): String {
     val tenths = (max(t, 0.0) * 10).roundToInt()
@@ -104,7 +106,7 @@ private val steps = doubleArrayOf(.1, .2, .5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 6
 
 /**
  * Lanes of blocks over a time ruler, with a playhead. Drag a block to move it, its edges to trim it,
- * the ruler to scrub. Ctrl+click adds to the selection. Mouse wheel scrolls, Shift+wheel scrolls sideways, Ctrl+wheel zooms; on a touch screen two fingers zoom and scroll.
+ * the ruler to scrub. Ctrl+click adds to the selection. Mouse wheel scrolls, Shift+wheel scrolls sideways, Ctrl+wheel zooms; on a touch screen a finger on empty space scrolls and two fingers zoom.
  * Drags report live (`commit` false) then once at the end (`commit` true); trim deltas are measured
  * from where the drag started.
  */
@@ -202,7 +204,8 @@ fun Timeline(
                                 ?: lane?.items?.firstOrNull { p0.x < xOf(it.start) && p0.x >= xOf(it.start) - edge }
                             if (target == null) {
                                 if (!additive) onSelect(null, false)
-                                action = ACT_SEEK
+                                // a finger on empty space scrolls; a mouse scrubs
+                                action = if (ch.type == PointerType.Touch) ACT_PAN else ACT_SEEK
                             } else {
                                 onSelect(target.id, additive)
                                 val l = xOf(target.start)
@@ -235,7 +238,8 @@ fun Timeline(
                             if (!c.pressed) break
                             val down = e.changes.filter { it.pressed }
                             // two fingers on empty space or the ruler: spread to zoom, slide to scroll
-                            if (down.size >= 2 && action == ACT_SEEK) {
+                            if (down.size >= 2 && (action == ACT_SEEK || action == ACT_PAN)) {
+                                moved = true
                                 val a = down[0]
                                 val b = down[1]
                                 val span = abs(a.position.x - b.position.x)
@@ -254,6 +258,10 @@ fun Timeline(
                             val dt = (dx / pps).toDouble()
                             if (action == ACT_SEEK) {
                                 onSeek(tOf(c.position.x))
+                            } else if (action == ACT_PAN) {
+                                val d = c.position - c.previousPosition
+                                scrollX = max(0f, scrollX - d.x)
+                                scrollY = (scrollY - d.y).coerceIn(0f, max(0f, laneHsNow.sum() - (size.height - rulerH)))
                             } else if (t != null && action == ACT_MOVE) {
                                 var s = max(0.0, t.start + dt)
                                 val sStart = snap(s)
@@ -288,6 +296,8 @@ fun Timeline(
                                 }
                             }
                         }
+                        // a tap on empty space, without a drag, puts the playhead there
+                        if (!moved && action == ACT_PAN) onSeek(tOf(p0.x))
                         ghost = null
                     }
                 }

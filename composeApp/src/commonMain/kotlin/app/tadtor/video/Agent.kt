@@ -332,7 +332,7 @@ suspend fun callTool(name: String, args: JsonObject, scope: CoroutineScope): Too
         val (c, s) = main
         if (t - s <= .05 || s + c.length - t <= .05) return ToolResult("Too close to the clip's edge", failed = true)
         val (left, right) = if (c.kind == CLIP_VIDEO) c.cutAt(t - s, app.tadtor.audio.newId()) else c.copy(outS = t - s) to c.copy(id = app.tadtor.audio.newId(), outS = c.outS - (t - s))
-        link.commit(d.copy(clips = d.clips.flatMap { if (it.id == c.id) listOf(left, right) else listOf(it) }))
+        link.commit(d.copy(clips = d.clips.flatMap { if (it.id == c.id) listOf(left, right.copy(trans = TR_NONE)) else listOf(it) }))
         return ToolResult("Split; the right part is ${right.id}")
     }
     if (name == "set_volume_keys") {

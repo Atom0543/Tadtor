@@ -78,6 +78,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -704,5 +706,72 @@ private fun StartChoice(icon: androidx.compose.ui.graphics.vector.ImageVector, t
             Text(title, style = MaterialTheme.typography.titleSmall, color = if (enabled) Palette.text else Palette.textFaint)
             Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
         }
+    }
+}
+
+/** The two cards the transition tiles play between. */
+private fun DrawScope.cardA() {
+    drawRect(Color(0xFF3D6BE0))
+    drawCircle(Color.White.copy(alpha = .85f), size.height * .22f, Offset(size.width * .32f, size.height / 2))
+}
+
+private fun DrawScope.cardB() {
+    drawRect(Color(0xFFE88A3A))
+    val s = size.height * .4f
+    drawRect(Color.White.copy(alpha = .85f), Offset(size.width * .68f - s / 2, size.height / 2 - s / 2), Size(s, s))
+}
+
+/**
+ * The transition from the clip before into [clip]: a ready-made one (each tile plays itself) and its length.
+ * [real] is the length it actually gets, at most half of either clip.
+ */
+@Composable
+fun TransitionPanel(clip: VClip, real: Double, onPreview: ((VClip) -> VClip) -> Unit, onChange: ((VClip) -> VClip) -> Unit) {
+    Title(tr("ทรานซิชั่น", "Transition"), tr("เข้าสู่ ${clip.name}", "Into ${clip.name}"))
+    val names = transitionNames()
+    val time = clockSeconds()
+    PanelSection(tr("แบบสำเร็จรูป", "Ready-made")) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in (0 until TR_COUNT).chunked(3)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (k in row) {
+                    val on = k == clip.trans
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) Palette.accent.copy(alpha = .14f) else Palette.raised)
+                            .border(1.5.dp, if (on) Palette.accent else Color.Transparent, RoundedCornerShape(8.dp))
+                            .clickable { onChange { it.copy(trans = k) } }.padding(5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Canvas(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(5.dp))) {
+                            // a second of change, then a pause on each side
+                            val q = (time.value % 1.6 - .3).toFloat().coerceIn(0f, 1f)
+                            drawTransition(k, q, size.width, size.height, { cardA() }, { cardB() })
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(names[k], style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Palette.accent else Palette.text)
+                    }
+                }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+    if (clip.trans != TR_NONE) {
+        PanelSection(tr("ความยาว", "Length")) {
+            NumberField(
+                tr("วินาที", "Sec"), clip.transDur.toFloat(), { v -> onPreview { it.copy(transDur = v.toDouble()) } }, { v -> onChange { it.copy(transDur = v.toDouble()) } },
+                Modifier.fillMaxWidth(), suffix = "s", step = .05f, min = .1f, max = 5f, decimals = 2,
+            )
+            if (real < clip.transDur - 1e-6) {
+                val most = (real * 100).roundToInt() / 100.0
+                Spacer(Modifier.height(6.dp))
+                Text(tr("ใช้ได้ยาวสุด $most วินาที คือครึ่งหนึ่งของคลิปที่สั้นกว่า", "Runs $most s at most: half of the shorter clip"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+            }
+        }
+        Text(
+            tr(
+                "สองคลิปซ้อนกันตรงรอยต่อ วิดีโอจึงสั้นลงเท่าความยาวนี้ และคลิปถัดไปเลื่อนมาเร็วขึ้น ส่วนข้อความ ไอคอน เสียง และซับอยู่ที่เดิม",
+                "The two clips overlap at the join, so the video gets shorter by this much and the clips after it come earlier; text, icons, sounds and subtitles stay where they are.",
+            ),
+            style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
     }
 }

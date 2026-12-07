@@ -82,11 +82,15 @@ class TimelineProbe {
  * One row. Items move only between lanes of the same [kind]. A [magnetic] lane packs its items
  * end to end: dragging one reorders it instead of placing it freely. [onAdd] puts a + tile after the last item; it gets where it was clicked.
  * [onHead] turns the row's label into a cover tile showing [head] (an empty frame when null); clicking it calls [onHead].
+ * [joins] puts a small tile on each join between blocks; clicking one selects its id.
  */
 class TLane(
     val kind: Int, val label: String, val height: Dp, val items: List<TItem>, val magnetic: Boolean = false, val onAdd: ((Offset) -> Unit)? = null,
-    val head: ImageBitmap? = null, val onHead: (() -> Unit)? = null,
+    val head: ImageBitmap? = null, val onHead: (() -> Unit)? = null, val joins: List<TJoin> = emptyList(),
 )
+
+/** A join between two blocks at timeline second [at], selectable as [id]; [on] when something is set there (a transition). */
+class TJoin(val id: String, val at: Double, val on: Boolean)
 
 private const val ACT_NONE = 0
 private const val ACT_SEEK = 1
@@ -214,6 +218,11 @@ fun Timeline(
                         }
                         if (p0.x < labelW && p0.y >= rulerH) { addLane?.onHead?.let { it(); ch.consume() }; continue }
                         if (p0.x < labelW) continue
+                        // a join's tile selects the join (a bigger target for a finger)
+                        val joinR = (if (ch.type == PointerType.Touch) 22 else 11).dp.toPx()
+                        val jl = laneAt(p0.y)
+                        val joinHit = lanesNow.getOrNull(jl)?.joins?.firstOrNull { abs(xOf(it.at) - p0.x) <= joinR && abs(laneTop(jl) + laneHsNow[jl] / 2 - p0.y) <= joinR }
+                        if (joinHit != null) { onSelect(joinHit.id, false); ch.consume(); continue }
                         // a keyframe: pick its block and go to it, so the panel edits that key
                         val keyLane = laneAt(p0.y)
                         val keyHit = lanesNow.getOrNull(keyLane)?.items
@@ -226,7 +235,9 @@ fun Timeline(
                         } else {
                             lane0 = laneAt(p0.y)
                             val lane = lanesNow.getOrNull(lane0)
-                            target = lane?.items?.lastOrNull { p0.x >= xOf(it.start) && p0.x <= xOf(it.start + it.length) }
+                            // where blocks overlap (a transition), the end of the one going out lies inside the next: it can still be pulled
+                            target = lane?.items?.firstOrNull { a -> val e = a.start + a.length; abs(p0.x - xOf(e)) <= edge && lane.items.any { b -> b.start > a.start && b.start < e - 1e-6 } }
+                                ?: lane?.items?.lastOrNull { p0.x >= xOf(it.start) && p0.x <= xOf(it.start + it.length) }
                                 // just past an end still grabs that edge
                                 ?: lane?.items?.lastOrNull { p0.x > xOf(it.start + it.length) && p0.x <= xOf(it.start + it.length) + edge }
                                 ?: lane?.items?.firstOrNull { p0.x < xOf(it.start) && p0.x >= xOf(it.start) - edge }
@@ -447,6 +458,23 @@ fun Timeline(
                             drawPath(d, if (on) Palette.accent else KeyColor)
                             drawPath(d, Palette.ground, style = Stroke(2f))
                         }
+                    }
+                    // a tile on each join: + while it is a plain cut, the transition sign once one is set
+                    val js = 10.dp.toPx()
+                    for (j in lane.joins) {
+                        val c = Offset(xOf(j.at), top + h / 2)
+                        if (c.x < labelW - js || c.x > size.width + js) continue
+                        val picked = j.id in selected
+                        drawRoundRect(if (j.on || picked) Palette.accent else Color.White, Offset(c.x - js, c.y - js), Size(js * 2, js * 2), CornerRadius(4.dp.toPx()))
+                        if (picked) drawRoundRect(Color.White, Offset(c.x - js, c.y - js), Size(js * 2, js * 2), CornerRadius(4.dp.toPx()), style = Stroke(2f))
+                        val r = js * .5f
+                        if (j.on) {
+                            val bow = Path().apply {
+                                moveTo(c.x - r, c.y - r); lineTo(c.x, c.y); lineTo(c.x - r, c.y + r); close()
+                                moveTo(c.x + r, c.y - r); lineTo(c.x, c.y); lineTo(c.x + r, c.y + r); close()
+                            }
+                            drawPath(bow, Palette.ground)
+                        } else drawPlus(c, r, Palette.ground)
                     }
                     if (lane.onAdd != null) {
                         val ex = xOf(lane.items.maxOfOrNull { it.start + it.length } ?: 0.0) + addGap

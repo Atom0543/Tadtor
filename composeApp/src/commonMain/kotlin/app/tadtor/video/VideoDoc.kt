@@ -89,6 +89,9 @@ data class VClip(
     val curve: List<SpeedPt> = emptyList(),
     // set while the clip plays backwards: [src] is then a reversed copy
     val rev: Rev? = null,
+    // how the clip before turns into this one ([TR_NONE]: a cut), and for how many seconds the two overlap
+    val trans: Int = TR_NONE,
+    val transDur: Double = .5,
 ) {
     val length get() = timeAt(outS)
 }
@@ -129,6 +132,9 @@ const val OV_VIDEO = 3
 
 /** Selection id of the frame's background (its colour is picked on the right). */
 const val BG_ID = "bg"
+
+/** Selection id of the join into a main clip, followed by that clip's id: its transition is picked on the right. */
+const val JOIN = "join:"
 
 const val ANIM_NONE = 0
 const val ANIM_FADE = 1
@@ -261,25 +267,41 @@ data class VideoDoc(
         val sy = nh.toFloat() / oh
         return next.copy(overlays = overlays.map { o -> o.copy(keys = o.keys.map { k -> k.copy(x = k.x * sx, y = k.y * sy) }, draft = o.draft?.let { k -> k.copy(x = k.x * sx, y = k.y * sy) }) })
     }
-    val mainLength get() = clips.sumOf { it.length }
+    /**
+     * Seconds main clip [i] overlaps the one before it: its transition's length, but never more than half of
+     * either clip, so a clip always shows on its own between its two transitions.
+     */
+    fun overlap(i: Int): Double {
+        if (i <= 0 || i >= clips.size || clips[i].trans == TR_NONE) return 0.0
+        return minOf(clips[i].transDur, clips[i - 1].length / 2, clips[i].length / 2)
+    }
+    val mainLength get() = clips.sumOf { it.length } - clips.indices.sumOf { overlap(it) }
     val length get() = maxOf(mainLength, overlays.maxOfOrNull { it.end } ?: 0.0, audio.maxOfOrNull { it.end } ?: 0.0)
 
-    /** Where each main clip starts on the timeline. */
+    /** Where each main clip starts on the timeline: where the one before ends, less their overlap. */
     fun starts(): List<Double> {
-        var t = 0.0
-        return clips.map { c -> t.also { t += c.length } }
+        var end = 0.0
+        return clips.mapIndexed { i, c -> (end - overlap(i)).also { end = it + c.length } }
     }
 
-    /** The main clip playing at timeline second [t] and its start, null past the end. */
-    fun clipAt(t: Double): Pair<VClip, Double>? {
-        var s = 0.0
-        for (c in clips) {
-            if (t < s + c.length) return c to s
-            s += c.length
+    /** The main row at timeline second [t], null past its end. */
+    fun mainAt(t: Double): MainAt? {
+        val s = starts()
+        for (i in clips.indices) {
+            if (t >= s[i] + clips[i].length) continue
+            val j = i + 1
+            if (j < clips.size && t >= s[j]) return MainAt(clips[i], s[i], clips[j], s[j], ((t - s[j]) / overlap(j)).toFloat().coerceIn(0f, 1f))
+            return MainAt(clips[i], s[i])
         }
         return null
     }
+
+    /** The main clip playing at timeline second [t] (during a transition, the one going out) and its start, null past the end. */
+    fun clipAt(t: Double): Pair<VClip, Double>? = mainAt(t)?.let { it.a to it.aStart }
 }
+
+/** The main row at one moment: clip [a] from [aStart], and while a transition runs, clip [b] from [bStart] coming in, [q] of the way (0..1). */
+class MainAt(val a: VClip, val aStart: Double, val b: VClip? = null, val bStart: Double = 0.0, val q: Float = 0f)
 
 /** Point on the cubic bezier through (0,0) (x1,y1) (x2,y2) (1,1) whose x is [u]; returns its y. */
 fun bezier(x1: Float, y1: Float, x2: Float, y2: Float, u: Float): Float {

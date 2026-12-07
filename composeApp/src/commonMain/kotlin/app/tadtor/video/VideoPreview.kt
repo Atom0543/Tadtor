@@ -4,6 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -18,6 +21,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import app.tadtor.OverlayArt
@@ -28,6 +33,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private const val DRAG_NONE = 0
@@ -44,42 +50,102 @@ private fun hit(k: Key, p: Offset): Boolean {
     return abs(q.x) <= k.w / 2f && abs(q.y) <= k.h / 2f
 }
 
-/** Scale and top-left of a [cw]x[ch] frame shown in a [w]x[h] preview. */
-fun previewFit(w: Float, h: Float, cw: Int, ch: Int): Pair<Float, Offset> {
+const val ZOOM_MIN = .25f
+const val ZOOM_MAX = 8f
+
+/** How far a [sw]x[sh] frame may be moved off the middle of a [w]x[h] preview: no further than its edges reach in. */
+private fun keepPan(pan: Offset, w: Float, h: Float, sw: Float, sh: Float): Offset {
     val pad = 24f
-    val scale = min((w - pad * 2) / cw, (h - pad * 2) / ch)
-    return scale to Offset((w - cw * scale) / 2f, (h - ch * scale) / 2f)
+    val mx = max(0f, (sw - w) / 2f + pad)
+    val my = max(0f, (sh - h) / 2f + pad)
+    return Offset(pan.x.coerceIn(-mx, mx), pan.y.coerceIn(-my, my))
+}
+
+/** Scale and top-left of a [cw]x[ch] frame in a [w]x[h] preview, zoomed [zoom] times (1 fits it) and moved [pan] off the middle. */
+fun previewPlace(w: Float, h: Float, cw: Int, ch: Int, zoom: Float, pan: Offset): Pair<Float, Offset> {
+    val pad = 24f
+    val scale = min((w - pad * 2) / cw, (h - pad * 2) / ch) * zoom
+    val p = keepPan(pan, w, h, cw * scale, ch * scale)
+    return scale to Offset((w - cw * scale) / 2f + p.x, (h - ch * scale) / 2f + p.y)
+}
+
+/** The zoom and pan after zooming [z] times more about point [c]: the part of the frame under [c] stays there. */
+private fun zoomAbout(w: Float, h: Float, cw: Int, ch: Int, zoom: Float, pan: Offset, z: Float, c: Offset): Pair<Float, Offset> {
+    val (s, o) = previewPlace(w, h, cw, ch, zoom, pan)
+    val nz = (zoom * z).coerceIn(ZOOM_MIN, ZOOM_MAX)
+    val ns = s * nz / zoom
+    val no = c - (c - o) / s * ns
+    return nz to keepPan(no - Offset((w - cw * ns) / 2f, (h - ch * ns) / 2f), w, h, cw * ns, ch * ns)
 }
 
 /**
- * The frame at timeline second [t]: [base] (the main clip's picture) with the overlays on top.
+ * The frame at timeline second [t]: [base] (the main clip's picture; during a transition [next] is the incoming one's) with the overlays on top.
  * Overlays can be picked (Ctrl adds to the selection; the empty frame picks [BG_ID]), dragged, resized at a corner and rotated with the top knob;
  * changes are made at [t], so animated overlays get a key there. Grouped overlays move together.
+ * The view is zoomed [zoom] times and moved [pan] off the middle, and [onView] asks for another: the wheel and two
+ * fingers zoom, and a drag where there is no overlay moves it.
  */
 @Composable
 fun VideoPreview(
     doc: VideoDoc,
     t: Double,
     base: ImageBitmap?,
+    next: ImageBitmap?,
     images: Map<String, ImageBitmap>,
     art: OverlayArt,
     selected: Set<String>,
+    zoom: Float,
+    pan: Offset,
     modifier: Modifier,
     onSelect: (id: String?, additive: Boolean) -> Unit,
+    onView: (zoom: Float, pan: Offset) -> Unit,
     onPreview: (List<Overlay>) -> Unit,
     onCommit: () -> Unit,
 ) {
     val docNow by rememberUpdatedState(doc)
     val tNow by rememberUpdatedState(t)
     val selNow by rememberUpdatedState(selected)
+    val zoomNow by rememberUpdatedState(zoom)
+    val panNow by rememberUpdatedState(pan)
     BoxWithConstraints(modifier.background(Color(0xFF0C0D10)).clipToBounds()) {
         val (cw, ch) = doc.canvas
-        val (scale, origin) = previewFit(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), cw, ch)
+        val w = constraints.maxWidth.toFloat()
+        val h = constraints.maxHeight.toFloat()
+        val (scale, origin) = previewPlace(w, h, cw, ch, zoom, pan)
         Canvas(
-            Modifier.fillMaxSize().pointerInput(scale, origin) {
-                val grab = 10.dp.toPx() / scale
+            Modifier.fillMaxSize().pointerInput(w, h, cw, ch) {
+                // the wheel zooms about the pointer
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.first()
+                        if (ev.type != PointerEventType.Scroll || c.scrollDelta.y == 0f) continue
+                        val (nz, np) = zoomAbout(w, h, cw, ch, zoomNow, panNow, 1.15f.pow(-c.scrollDelta.y), c.position)
+                        onView(nz, np)
+                        ev.changes.forEach { it.consume() }
+                    }
+                }
+            }.pointerInput(w, h, cw, ch) {
+                /** Two fingers zoom and move the view, or one moves it, until all are lifted. */
+                suspend fun AwaitPointerEventScope.moveView() {
+                    var z = zoomNow
+                    var p = panNow
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.changes.none { it.pressed }) break
+                        val (nz, np) = zoomAbout(w, h, cw, ch, z, p, ev.calculateZoom(), ev.calculateCentroid())
+                        // kept to where the frame can go, so moving back starts right away
+                        val (s, o) = previewPlace(w, h, cw, ch, nz, np + ev.calculatePan())
+                        z = nz
+                        p = o - Offset((w - cw * s) / 2f, (h - ch * s) / 2f)
+                        onView(z, p)
+                        ev.changes.forEach { it.consume() }
+                    }
+                }
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    val (scale, origin) = previewPlace(w, h, cw, ch, zoomNow, panNow)
+                    val grab = 10.dp.toPx() / scale
                     val additive = currentEvent.keyboardModifiers.isCtrlPressed
                     val p0 = (down.position - origin) / scale
                     val d0 = docNow
@@ -104,7 +170,8 @@ fun VideoPreview(
                         else if (!additive) onSelect(if (onFrame) BG_ID else null, false)
                         if (additive) return@awaitEachGesture
                     }
-                    val o = target ?: return@awaitEachGesture
+                    // no overlay under the finger: the drag moves the view
+                    val o = target ?: return@awaitEachGesture moveView()
                     val rt = now - o.at
                     val k0 = o.stateAt(rt)
                     val mates = if (o.gid.isNotEmpty()) d0.overlays.filter { it.gid == o.gid } else listOf(o)
@@ -112,6 +179,8 @@ fun VideoPreview(
                     var moved = false
                     while (true) {
                         val ev = awaitPointerEvent()
+                        // a second finger before anything moved: the two zoom the view instead
+                        if (!moved && ev.changes.count { it.pressed } >= 2) { moveView(); break }
                         val chg = ev.changes.firstOrNull { it.id == down.id } ?: break
                         if (!chg.pressed) break
                         chg.consume()
@@ -165,9 +234,7 @@ fun VideoPreview(
             drawRect(Color.Black.copy(alpha = .35f), origin + Offset(0f, 6f), androidx.compose.ui.geometry.Size(sw, sh))
             clipRect(origin.x, origin.y, origin.x + sw, origin.y + sh) {
                 withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) {
-                    drawRect(Color(doc.background.toInt()), Offset.Zero, androidx.compose.ui.geometry.Size(cw.toFloat(), ch.toFloat()))
-                    doc.clipAt(t)?.first?.takeIf { it.kind == CLIP_COLOR }?.let { drawRect(Color(it.color.toInt()), Offset.Zero, androidx.compose.ui.geometry.Size(cw.toFloat(), ch.toFloat())) }
-                    if (base != null) drawFitted(base, cw.toFloat(), ch.toFloat())
+                    drawMain(doc, doc.mainAt(t), base, next, cw.toFloat(), ch.toFloat())
                     drawOverlays(doc, t, images, art)
                 }
             }

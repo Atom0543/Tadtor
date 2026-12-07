@@ -40,6 +40,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.FirstPage
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
@@ -130,6 +132,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import app.tadtor.TItem
+import app.tadtor.TJoin
 import app.tadtor.TLane
 import app.tadtor.TextSpec
 import app.tadtor.Timeline
@@ -173,7 +176,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -254,6 +256,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var playhead by remember { mutableStateOf(0.0) }
     val playback = remember { Playback() }
     var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+    // during a transition, the frame of the clip coming in
+    var frameIn by remember { mutableStateOf<ImageBitmap?>(null) }
     val images = remember { mutableStateMapOf<String, ImageBitmap>() }
     val thumbs = remember { mutableStateMapOf<String, ImageBitmap>() }
     // film strips of the videos on the timeline
@@ -284,6 +288,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     val probe = remember { TimelineProbe() }
     var full by remember { mutableStateOf(false) }
     var windowWasFull by remember { mutableStateOf(false) }
+    // how the preview is zoomed (1 fits the frame) and moved off its middle
+    var viewZoom by remember { mutableStateOf(1f) }
+    var viewPan by remember { mutableStateOf(Offset.Zero) }
     var addAt by remember { mutableStateOf<Offset?>(null) }
     var busyText by remember { mutableStateOf("") }
     var busyProgress by remember { mutableStateOf(-1f) }
@@ -334,6 +341,11 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         frame = f
         if (old != null && old !== f) releaseFrame(old)
     }
+    fun showNext(f: ImageBitmap?) {
+        val old = frameIn
+        frameIn = f
+        if (old != null && old !== f) releaseFrame(old)
+    }
     fun showOverlayFrame(key: String, f: ImageBitmap) {
         val old = vframes[key]
         vframes[key] = f
@@ -381,15 +393,23 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             withContext(Dispatchers.IO) { videoFrame(Store.assetPath(meta.id, o.src), o.inS + playhead - o.at, w, h) }?.let { showOverlayFrame(o.videoKey, it) }
         }
     }
-    // the still frame under the playhead (playback sets frames itself)
-    val under = doc.clipAt(playhead)
-    val srcT = under?.let { (c, s) -> c.srcAt(playhead - s) }
-    LaunchedEffect(under?.first?.id, under?.first?.src, under?.first?.cutout, srcT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
+    // the still frames under the playhead (playback sets frames itself): the clip, and during a transition the one coming in
+    val under = doc.mainAt(playhead)
+    val srcT = under?.let { it.a.srcAt(playhead - it.aStart) }
+    LaunchedEffect(under?.a?.id, under?.a?.src, under?.a?.cutout, srcT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
         if (playback.playing) return@LaunchedEffect
-        val c = under?.first
+        val c = under?.a
         if (c == null || c.kind != CLIP_VIDEO || srcT == null) { showFrame(null); return@LaunchedEffect }
         delay(40)
         showFrame(withContext(Dispatchers.IO) { clipFrame(meta.id, c, srcT, pw, ph) })
+    }
+    val inT = under?.b?.let { it.srcAt(playhead - under.bStart) }
+    LaunchedEffect(under?.b?.id, under?.b?.src, under?.b?.cutout, inT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
+        if (playback.playing) return@LaunchedEffect
+        val c = under?.b
+        if (c == null || c.kind != CLIP_VIDEO || inT == null) { showNext(null); return@LaunchedEffect }
+        delay(40)
+        showNext(withContext(Dispatchers.IO) { clipFrame(meta.id, c, inT, pw, ph) })
     }
 
     fun save(d: VideoDoc) = scope.launch(Dispatchers.IO) { Store.writeProjectFile(meta, VIDEO_DOC, json.encodeToString(d)) }
@@ -483,64 +503,56 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 readers.values.forEach { it.close() }
             }
         }
-        // main clips: each clip's frames are decoded a few ahead of the clock, and the next video clip is opened
-        // (seeked, first frame decoded) while this one plays, so a cut shows at once instead of stalling
+        // main clips: each video clip showing has a feed decoding its frames a few ahead of the clock, and the next
+        // one is opened (seeked, first frames decoded) while this one plays, so a cut shows at once instead of
+        // stalling; during a transition the two clips' feeds run side by side
         scope.launch {
-            var now = from
-            var ahead: Deferred<Opened>? = null
+            val outer = this
+            val starts = d.starts()
+            val feeds = mutableMapOf<String, Feed>()
+            val opening = mutableMapOf<String, Deferred<Feed>>()
+            /** The feed of main clip [i] for timeline second [at]: the one opened ahead when it starts there. */
+            suspend fun feedOf(i: Int, at: Double): Feed {
+                val c = d.clips[i]
+                feeds[c.id]?.let { return it }
+                val ready = opening.remove(c.id)?.await()
+                val f = if (ready != null && at - starts[i] < .05) ready else {
+                    ready?.close()
+                    withContext(Dispatchers.IO) { Feed(clipReader(meta.id, c, c.srcAt(at - starts[i]), w, h, fps), at, fps, outer) }
+                }
+                feeds[c.id] = f
+                val after = d.clips.getOrNull(i + 1)?.takeIf { it.kind == CLIP_VIDEO && it.id !in feeds && it.id !in opening }
+                if (after != null) opening[after.id] = async(Dispatchers.IO) {
+                    Feed(clipReader(meta.id, after, after.inS, w, h, fps), starts[i + 1], fps, outer).also { if (!isActive) it.close() } // given up on while opening
+                }
+                return f
+            }
+            var k = 0
             try {
-                while (going() && now < end) {
-                    val cur = d.clipAt(now)
-                    if (cur == null || cur.first.kind != CLIP_VIDEO) {
-                        showFrame(null)
-                        val until = cur?.let { it.second + it.first.length } ?: end
-                        while (going()) {
-                            now = clock()
-                            playhead = min(now, end)
-                            if (now >= until) break
-                            delay(16)
-                        }
-                        continue
-                    }
-                    val (c, s) = cur
-                    val i = d.clips.indexOf(c)
-                    val ready = ahead?.await()
-                    ahead = null
-                    val opened = if (ready != null && ready.clip === c && now - s < .05) ready else { ready?.close(); null }
-                    val reader = opened?.reader ?: withContext(Dispatchers.IO) { clipReader(meta.id, c, c.srcAt(now - s), w, h, fps) }
-                    val after = d.clips.getOrNull(i + 1)?.takeIf { it.kind == CLIP_VIDEO }
-                    if (after != null) ahead = async(Dispatchers.IO) {
-                        val r = clipReader(meta.id, after, after.inS, w, h, fps)
-                        Opened(after, r, r.next()).also { if (!isActive) it.close() } // given up on while opening
-                    }
-                    val frames = Channel<ImageBitmap>(6)
-                    val pump = launch(Dispatchers.IO) {
-                        opened?.first?.let { frames.send(it) }
-                        while (true) frames.send(reader.next() ?: break)
-                        frames.close()
-                    }
-                    val clipT0 = now
-                    var k = 0
-                    try {
-                        for (f in frames) {
-                            if (!going()) { releaseFrame(f); break }
-                            val ft = clipT0 + k++ / fps.toDouble()
-                            val late = clock() - ft
-                            if (late > .1) { releaseFrame(f); continue }
-                            if (late < 0) delay((-late * 1000).toLong())
-                            showFrame(f)
-                            playhead = ft
-                        }
-                    } finally {
-                        pump.cancel()
-                        reader.close()
-                        while (true) releaseFrame(frames.tryReceive().getOrNull() ?: break)
-                    }
-                    now = max(s + c.length, clock().coerceAtMost(s + c.length))
+                while (going()) {
+                    var ft = from + k / fps.toDouble()
+                    val late = clock() - ft
+                    // fallen behind (a slow seek or decode): jump to the clock rather than show old frames
+                    if (late > .1) { k = ((clock() - from) * fps).toInt(); ft = from + k / fps.toDouble() }
+                    else if (late < 0) delay((-late * 1000).toLong())
+                    if (ft >= end) break
+                    val m = d.mainAt(ft)
+                    val want = listOfNotNull(m?.a, m?.b).filter { it.kind == CLIP_VIDEO }.map { it.id }.toSet()
+                    for (id in feeds.keys - want) feeds.remove(id)?.close()
+                    suspend fun pic(c: VClip?) = if (c == null || c.kind != CLIP_VIDEO) null else feedOf(d.clips.indexOfFirst { it.id == c.id }, ft).frameAt(ft)
+                    val fa = pic(m?.a)
+                    val fb = pic(m?.b)
+                    if (m?.a?.kind != CLIP_VIDEO) showFrame(null) else if (fa != null) showFrame(fa)
+                    if (m?.b?.kind != CLIP_VIDEO) showNext(null) else if (fb != null) showNext(fb)
+                    playhead = ft
+                    k++
                 }
                 if (going()) { playback.stop(); playhead = min(playhead, end) }
             } finally {
-                withContext(NonCancellable) { ahead?.let { a -> if (a.isCompleted) runCatching { a.await().close() } else a.cancel() } }
+                withContext(NonCancellable) {
+                    feeds.values.forEach { it.close() }
+                    opening.values.forEach { a -> if (a.isCompleted) runCatching { a.await().close() } else a.cancel() }
+                }
             }
         }
     }
@@ -605,7 +617,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         if (main != null && inMain && playhead - main.second > .05 && main.second + main.first.length - playhead > .05) {
             val (c, s) = main
             val (left, right) = if (c.kind == CLIP_VIDEO) c.cutAt(playhead - s, newId()) else c.copy(outS = playhead - s) to c.copy(id = newId(), outS = c.outS - (playhead - s))
-            commit(d.copy(clips = d.clips.flatMap { if (it.id == c.id) listOf(left, right) else listOf(it) }))
+            commit(d.copy(clips = d.clips.flatMap { if (it.id == c.id) listOf(left, right.copy(trans = TR_NONE)) else listOf(it) }))
             sel = setOf(right.id)
             return
         }
@@ -625,7 +637,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     fun delete() {
         if (sel.isEmpty()) return
         val d = history.current
-        commit(d.copy(clips = d.clips.filter { it.id !in sel }, overlays = d.overlays.filter { it.id !in sel }, audio = d.audio.filter { it.id !in sel }, subs = d.subs.filter { it.id !in sel }))
+        // a selected join loses its transition
+        val joins = sel.filter { it.startsWith(JOIN) }.map { it.removePrefix(JOIN) }.toSet()
+        commit(d.copy(clips = d.clips.filter { it.id !in sel }.map { if (it.id in joins) it.copy(trans = TR_NONE) else it }, overlays = d.overlays.filter { it.id !in sel }, audio = d.audio.filter { it.id !in sel }, subs = d.subs.filter { it.id !in sel }))
         sel = emptySet()
     }
     /** Listens to the project's sound with [s]'s choices and replaces the subtitles with what was said (one undo step). */
@@ -743,7 +757,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     /** Shelf item [m] let go at [p] (window coordinates): on the frame it floats there; on the timeline it goes to that row and second. */
     fun drop(m: MediaItem, p: Offset) = scope.launch {
         if (previewBox.contains(p)) {
-            val (scale, origin) = previewFit(previewBox.width, previewBox.height, cw, ch)
+            val (scale, origin) = previewPlace(previewBox.width, previewBox.height, cw, ch, viewZoom, viewPan)
             place(listOf(m), over = true, spot = (p - previewBox.topLeft - origin) / scale)
             return@launch
         }
@@ -909,9 +923,12 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
 
     @Composable
     fun preview(modifier: Modifier) = VideoPreview(
-        doc, playhead, if (under?.first?.kind == CLIP_IMAGE) images[under.first.src] else frame, if (vframes.isEmpty()) images else images + vframes, art, if (full) emptySet() else sel,
+        doc, playhead, if (under?.a?.kind == CLIP_IMAGE) images[under.a.src] else frame, if (under?.b?.kind == CLIP_IMAGE) images[under.b.src] else frameIn, if (vframes.isEmpty()) images else images + vframes, art, if (full) emptySet() else sel,
+        zoom = viewZoom,
+        pan = viewPan,
         modifier = modifier,
         onSelect = ::pick,
+        onView = { z, p -> viewZoom = z; viewPan = p },
         onPreview = { list -> history.preview(history.committed.copy(overlays = history.committed.overlays.map { o -> list.firstOrNull { it.id == o.id } ?: o })) },
         onCommit = { history.commitPreview(); save(history.current) },
     )
@@ -1013,6 +1030,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         val over = doc.overlays.firstOrNull { it.id == selected }
         val sound = doc.audio.firstOrNull { it.id == selected }
         val subSel = doc.subs.firstOrNull { it.id == selected }
+        val joinAt = doc.clips.indexOfFirst { JOIN + it.id == selected }
         if (subSel != null) {
             SubPanel(
                 subSel, doc, art,
@@ -1020,6 +1038,13 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 onAddFont = { apply -> addFont(apply) },
                 onGo = { s -> sel = setOf(s.id); seek(s.at) },
                 onSrt = { saveSrt() }, onAuto = { autoSubOpen = true }, onDelete = ::delete,
+            )
+        } else if (joinAt > 0) {
+            val c = doc.clips[joinAt]
+            TransitionPanel(
+                c, minOf(c.transDur, doc.clips[joinAt - 1].length / 2, c.length / 2),
+                onPreview = { f -> history.preview(history.current.copy(clips = history.current.clips.updateClip(c.id, f))) },
+                onChange = { f -> commit(history.current.copy(clips = history.current.clips.updateClip(c.id, f))) },
             )
         } else if (selClip != null) {
             ClipPanel(
@@ -1073,6 +1098,23 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         }
     }
 
+    /** Zooming the preview out and in; the percentage puts it back to fit. */
+    @Composable
+    fun zoomControls() {
+        fun zoomBy(f: Float) {
+            val z = (viewZoom * f).coerceIn(ZOOM_MIN, ZOOM_MAX)
+            viewPan = viewPan * (z / viewZoom)
+            viewZoom = z
+        }
+        ToolButton(Icons.Outlined.ZoomOut, tr("ย่อภาพ", "Zoom out"), { zoomBy(1 / 1.25f) }, viewZoom > ZOOM_MIN)
+        Text(
+            "${(viewZoom * 100).roundToInt()}%",
+            Modifier.clip(RoundedCornerShape(6.dp)).clickable { viewZoom = 1f; viewPan = Offset.Zero }.padding(horizontal = 6.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelLarge, color = Palette.textDim,
+        )
+        ToolButton(Icons.Outlined.ZoomIn, tr("ขยายภาพ", "Zoom in"), { zoomBy(1.25f) }, viewZoom < ZOOM_MAX)
+    }
+
     /** Back to the start, play, the time and full screen. */
     @Composable
     fun playControls() {
@@ -1083,6 +1125,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             Gap(6)
             Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim)
             Gap(10)
+            zoomControls()
+            Gap(4)
             ToolButton(Icons.Outlined.Fullscreen, tr("ดูเต็มจอ", "Full screen"), ::enterFull)
         }
     }
@@ -1119,7 +1163,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     }
 
     @Composable
-    fun timeline(modifier: Modifier) {
+    fun timeline(modifier: Modifier, narrow: Boolean) {
         // row counts come from the saved project, so they stay put while a drag previews another row
         val oLanes = overlayRows()
         val aLanes = (history.committed.audio.maxOfOrNull { it.lane } ?: -1) + 2
@@ -1148,7 +1192,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 thumb = if (c.kind == CLIP_VIDEO) thumbs[c.src] else if (c.kind == CLIP_IMAGE) images[c.src] else null, muted = c.muted && c.hasAudio,
                 strip = if (c.kind == CLIP_VIDEO) strips[c.src] else null, srcFrom = c.inS, speed = c.speed, srcOf = if (c.curved) { t -> c.srcAt(t) } else null,
             )
-        }, magnetic = true, onAdd = { addAt = it }, head = coverImg, onHead = { coverOpen = true }) + (0 until aLanes).map { i ->
+        }, magnetic = true, onAdd = { addAt = it }, head = coverImg, onHead = { coverOpen = true },
+            joins = (1 until doc.clips.size).map { j -> TJoin(JOIN + doc.clips[j].id, starts[j] + doc.overlap(j) / 2, doc.clips[j].trans != TR_NONE) }) + (0 until aLanes).map { i ->
             TLane(KIND_AUDIO, tr("เสียง ${i + 1}", "Sound ${i + 1}"), 48.dp, doc.audio.filter { it.lane == i }.map { it.toItem(Palette.audio, peaks[it.src]) })
         }
         Box(modifier) {
@@ -1156,7 +1201,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 lanes = lanes, playhead = playhead, selected = sel, probe = probe,
                 modifier = Modifier.fillMaxSize().onGloballyPositioned { timelineBox = it.boundsInRoot() },
                 onSeek = ::seek,
-                onSelect = ::pick,
+                // on a phone a join's choices slide up at once
+                onSelect = { id, add -> pick(id, add); if (narrow && id?.startsWith(JOIN) == true) sheet = SHEET_EDIT },
                 onMove = { id, start, lane, done ->
                     val b = history.committed
                     val o = b.overlays.firstOrNull { it.id == id }
@@ -1225,6 +1271,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         // a phone: the preview on top, the timeline below it, and the panels slide up from a bar at the bottom
         val narrow = compact
         SystemBack(narrow && sheet != SHEET_NONE) { sheet = SHEET_NONE }
+        SystemBack(full) { leaveFull() }
         Column(Modifier.fillMaxSize()) {
             BackBar(meta.name, onBack, dot = typeColor(meta.type), onTitle = { renaming = true }) {
                 ToolButton(Icons.AutoMirrored.Outlined.Undo, tr("ย้อนกลับ (Ctrl+Z)", "Undo (Ctrl+Z)"), ::undo, enabled = history.canUndo)
@@ -1275,7 +1322,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             } else {
                 // tool bar above the timeline
                 toolBar(narrow)
-                timeline(if (narrow) Modifier.fillMaxWidth().weight(1.25f) else Modifier.fillMaxWidth().height(250.dp))
+                timeline(if (narrow) Modifier.fillMaxWidth().weight(1.25f) else Modifier.fillMaxWidth().height(250.dp), narrow)
             }
             if (narrow) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
@@ -1310,6 +1357,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     Gap(8)
                     Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim)
                     Spacer(Modifier.weight(1f))
+                    zoomControls()
+                    Gap(10)
                     Text(tr("กด Esc เพื่อออก", "Press Esc to leave"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
                     Gap(10)
                     ToolButton(Icons.Outlined.FullscreenExit, tr("ออกจากเต็มจอ (Esc)", "Leave full screen (Esc)"), ::leaveFull)

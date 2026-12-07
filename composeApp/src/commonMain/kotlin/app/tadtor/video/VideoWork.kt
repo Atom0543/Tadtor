@@ -42,7 +42,10 @@ import app.tadtor.runFfmpeg
 import app.tadtor.sec
 import app.tadtor.X264_ARGS
 import app.tadtor.h264Args
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -57,6 +60,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
 fun rot(v: Offset, deg: Float): Offset {
@@ -64,7 +68,10 @@ fun rot(v: Offset, deg: Float): Offset {
     return Offset(v.x * cos(r) - v.y * sin(r), v.x * sin(r) + v.y * cos(r))
 }
 
-/** Sound of the whole video for ffmpeg: the main clips' own sound (unless muted), floating videos' sound and the sound tracks. */
+/**
+ * Sound of the whole video for ffmpeg: the main clips' own sound (unless muted; across a transition one fades
+ * out as the next fades in), floating videos' sound and the sound tracks.
+ */
 fun VideoDoc.mixParts(projectId: String, inputs: MutableList<String>): List<MixPart> {
     val starts = starts()
     val own = clips.mapIndexedNotNull { i, c ->
@@ -72,7 +79,7 @@ fun VideoDoc.mixParts(projectId: String, inputs: MutableList<String>): List<MixP
         val path = Store.assetPath(projectId, c.src)
         var n = inputs.indexOf(path)
         if (n < 0) { inputs += path; n = inputs.size - 1 }
-        c.soundPart(n, starts[i])
+        c.soundPart(n, starts[i]).copy(fadeIn = overlap(i), fadeOut = overlap(i + 1))
     }
     val floating = overlays.filter { it.kind == OV_VIDEO && it.hasAudio }.map { o ->
         val path = Store.assetPath(projectId, o.src)
@@ -188,11 +195,19 @@ suspend fun exportVideo(
  */
 fun VideoDoc.ffmpegCanDo() = clips.none { it.cutout.isNotEmpty() } && overlays.none { it.kind == OV_VIDEO }
 
-/** Frames each main clip fills at [fps]: whole frames, so joins never drift against the sound. */
-private fun VideoDoc.frameCounts(fps: Int): List<Int> {
-    val first = starts().map { (it * fps).roundToInt() }
-    val ends = first.drop(1) + (mainLength * fps).roundToInt()
-    return first.indices.map { ends[it] - first[it] }
+/**
+ * The frames each main clip fills at [fps], first to last (exclusive): whole frames, so joins never drift against
+ * the sound. Where a transition runs, a clip's first frames are the one before's last ones.
+ */
+private fun VideoDoc.frameSpans(fps: Int): List<IntRange> = starts().mapIndexed { i, s ->
+    val first = (s * fps).roundToInt()
+    first until ((s + clips[i].length) * fps).roundToInt()
+}
+
+/** Seconds with six decimals, for ffmpeg options that place a frame exactly. */
+private fun exact(d: Double): String {
+    val us = (max(d, 0.0) * 1e6).roundToLong()
+    return "${us / 1000000}.${(us % 1000000).toString().padStart(6, '0')}"
 }
 
 /** Overlay [o] looks different from one frame to the next at [t]: it moves by keys, or plays its in/out animation. */
@@ -218,12 +233,16 @@ private suspend fun layeredExport(
     val bg = "0x" + (doc.background and 0xFFFFFF).toString(16).padStart(6, '0')
     val args = mutableListOf<String>()
     val g = StringBuilder()
-    val parts = mutableListOf<String>()
     var inputs = 0
     // the main row: one piece per clip, then the background for whatever runs past the clips
-    val counts = doc.frameCounts(fps)
+    val spans = doc.frameSpans(fps)
+    // frames clip [i] shares with the one before it
+    fun shared(i: Int) = if (i == 0) 0 else spans[i - 1].last + 1 - spans[i].first
+    // runs of pieces that follow each other with a plain cut; a transition starts a new run
+    val runs = mutableListOf(mutableListOf<String>())
+    val runFirst = mutableListOf(0)
     doc.clips.forEachIndexed { i, c ->
-        val n = counts[i]
+        val n = spans[i].last + 1 - spans[i].first
         val fit = "scale=$w:$h:force_original_aspect_ratio=decrease"
         if (c.kind == CLIP_VIDEO) {
             args += listOf("-ss", sec(c.inS), "-t", sec(c.outS - c.inS), "-i", Store.assetPath(projectId, c.src))
@@ -239,17 +258,29 @@ private suspend fun layeredExport(
             val col = "0x" + (c.color and 0xFFFFFF).toString(16).padStart(6, '0')
             g.append("color=c=$col:s=${w}x$h:r=$fps,setsar=1,trim=end_frame=$n[m$i];")
         }
-        parts += "[m$i]"
+        if (shared(i) > 0) { runs += mutableListOf<String>(); runFirst += i }
+        runs.last() += "[m$i]"
     }
-    val rest = frames - counts.sum()
-    if (rest > 0) { g.append("color=c=$bg:s=${w}x$h:r=$fps,setsar=1,trim=end_frame=$rest[mrest];"); parts += "[mrest]" }
+    val rest = frames - (spans.lastOrNull()?.let { it.last + 1 } ?: 0)
+    if (rest > 0) { g.append("color=c=$bg:s=${w}x$h:r=$fps,setsar=1,trim=end_frame=$rest[mrest];"); runs.last() += "[mrest]" }
+    // each run joined, and each crossed into the next by its transition where the two overlap
+    var row = ""
+    runs.forEachIndexed { k, r ->
+        g.append(r.joinToString("") + "concat=n=${r.size}:v=1:a=0[r$k];")
+        if (k == 0) row = "[r0]"
+        else {
+            val i = runFirst[k]
+            g.append("$row[r$k]xfade=transition=${xfadeNames[doc.clips[i].trans]}:duration=${exact(shared(i).toDouble() / fps)}:offset=${exact(spans[i].first.toDouble() / fps)}[x$k];")
+            row = "[x$k]"
+        }
+    }
     if (doc.overlays.isEmpty() && doc.subs.isEmpty()) {
         // nothing on top: the joined clips are the video
-        g.append(parts.joinToString("") + "concat=n=${parts.size}:v=1:a=0[v]")
+        g.append("${row}null[v]")
         args += listOf("-i", wav, "-filter_complex", g.toString(), "-map", "[v]", "-map", "$inputs:a")
         return runFfmpeg(args + tail) { progress((it / total).toFloat().coerceIn(0f, 1f)) }
     }
-    g.append(parts.joinToString("") + "concat=n=${parts.size}:v=1:a=0,format=yuv420p[base];")
+    g.append("${row}format=yuv420p[base];")
     // the top layer: one picture per still stretch, one per frame where something moves
     val dir = Store.assetPath(projectId, "export-top")
     runCatching { deleteRecursively(Path(dir)) }
@@ -297,40 +328,40 @@ private suspend fun layeredExport(
     }
 }
 
-/** The drawing export: every frame put together here (main clip, overlays, subtitles) and fed to the encoder. */
+/** The drawing export: every frame put together here (main clips, overlays, subtitles) and fed to the encoder. */
 private suspend fun drawFrames(
     doc: VideoDoc, projectId: String, wav: String, short: Int, fps: Int, images: Map<String, ImageBitmap>, tail: List<String>, progress: (Float) -> Unit,
 ): String? {
     val (w, h) = doc.frameSize(short)
     val writer = FrameWriter(listOf("-i", wav, "-map", "0:v", "-map", "1:a") + tail, w, h, fps)
-    val first = doc.starts().map { (it * fps).roundToInt() }
-    val ends = first.drop(1) + (doc.mainLength * fps).roundToInt()
+    val spans = doc.frameSpans(fps)
     val frames = (doc.length * fps).roundToInt()
     val bmp = ImageBitmap(w, h)
     val canvas = Canvas(bmp)
     val draw = CanvasDrawScope()
     val art = OverlayArt()
-    var current = -1
-    var reader: FrameReader? = null
-    var last: ImageBitmap? = null
+    // the main video clips showing (two while a transition runs), by index: a reader each and its latest frame
+    val readers = mutableMapOf<Int, FrameReader>()
+    val shown = mutableMapOf<Int, ImageBitmap>()
     val floatReaders = mutableMapOf<String, FrameReader>()
     val floatFrames = mutableMapOf<String, ImageBitmap>()
     try {
         for (n in 0 until frames) {
             coroutineContext.ensureActive()
-            val idx = first.indices.firstOrNull { n >= first[it] && n < ends[it] } ?: -1
-            if (idx != current) {
-                reader?.close()
-                reader = null
-                last = null
-                current = idx
-                if (idx >= 0) {
-                    val c = doc.clips[idx]
-                    if (c.kind == CLIP_VIDEO) reader = clipReader(projectId, c, c.inS, w, h, fps)
-                    else last = images[c.src]
-                }
+            val on = spans.indices.filter { n in spans[it] }
+            for (i in readers.keys - on.toSet()) { readers.remove(i)?.close(); shown.remove(i)?.let(::releaseFrame) }
+            for (i in on) {
+                val c = doc.clips[i]
+                if (c.kind != CLIP_VIDEO) continue
+                val r = readers.getOrPut(i) { clipReader(projectId, c, c.inS, w, h, fps) }
+                r.next()?.let { f -> shown.put(i, f)?.let(::releaseFrame) } // a source that runs out holds its last frame
             }
-            reader?.next()?.let { f -> last?.let(::releaseFrame); last = f } // while a reader runs, [last] is its frame
+            val a = on.firstOrNull()
+            val b = on.getOrNull(1)
+            val m = if (a == null) null
+                else if (b == null) MainAt(doc.clips[a], 0.0)
+                else MainAt(doc.clips[a], 0.0, doc.clips[b], 0.0, (n - spans[b].first).toFloat() / (spans[a].last + 1 - spans[b].first))
+            fun pic(i: Int?) = if (i == null) null else if (doc.clips[i].kind == CLIP_IMAGE) images[doc.clips[i].src] else shown[i]
             val t = n / fps.toDouble()
             // floating videos: one reader each while they show, one frame per output frame
             val showing = doc.overlays.filter { it.kind == OV_VIDEO && t >= it.at && t < it.end }.map { it.id }.toSet()
@@ -341,7 +372,7 @@ private suspend fun drawFrames(
             }
             val pics = if (floatFrames.isEmpty()) images else images + floatFrames
             draw.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(w.toFloat(), h.toFloat())) {
-                drawFrame(doc, doc.clips.getOrNull(current), last, t, pics, art)
+                drawFrame(doc, m, pic(a), pic(b), t, pics, art)
             }
             writer.write(bmp)
             progress(n.toFloat() / frames)
@@ -350,37 +381,40 @@ private suspend fun drawFrames(
         writer.cancel()
         throw e
     } finally {
-        reader?.close()
+        readers.values.forEach { it.close() }
         floatReaders.values.forEach { it.close() }
     }
     return writer.finish()
 }
 
-/** One finished frame at [t]: background, main clip [clip] showing [picture], then the overlays. Fills the whole draw area. */
-fun DrawScope.drawFrame(doc: VideoDoc, clip: VClip?, picture: ImageBitmap?, t: Double, pics: Map<String, ImageBitmap>, art: OverlayArt) {
+/** One finished frame at [t]: the main row [m] showing [pa] (and [pb] coming in), then the overlays. Fills the whole draw area. */
+fun DrawScope.drawFrame(doc: VideoDoc, m: MainAt?, pa: ImageBitmap?, pb: ImageBitmap?, t: Double, pics: Map<String, ImageBitmap>, art: OverlayArt) {
     val (cw, ch) = doc.canvas
-    drawRect(Color(doc.background.toInt()), Offset.Zero, size)
-    clip?.takeIf { it.kind == CLIP_COLOR }?.let { drawRect(Color(it.color.toInt()), Offset.Zero, size) }
-    picture?.let { drawFitted(it, size.width, size.height) }
+    drawMain(doc, m, pa, pb, size.width, size.height)
     withTransform({ scale(size.width / cw, size.height / ch, Offset.Zero) }) { drawOverlays(doc, t, pics, art) }
 }
 
 /** The finished picture at timeline second [t], [short] pixels on its short side. */
 suspend fun renderStill(doc: VideoDoc, projectId: String, t: Double, short: Int, images: Map<String, ImageBitmap>): ImageBitmap = withContext(Dispatchers.Default) {
     val (w, h) = doc.frameSize(short)
-    val at = doc.clipAt(t)
-    val clip = at?.first
-    val video = if (clip != null && clip.kind == CLIP_VIDEO) clipFrame(projectId, clip, clip.srcAt(t - at.second), w, h) else null
-    val picture = if (clip != null && clip.kind == CLIP_IMAGE) images[clip.src] else video
+    val m = doc.mainAt(t)
+    val decoded = mutableListOf<ImageBitmap>()
+    fun pic(c: VClip?, start: Double): ImageBitmap? =
+        if (c == null) null
+        else if (c.kind == CLIP_IMAGE) images[c.src]
+        else if (c.kind == CLIP_VIDEO) clipFrame(projectId, c, c.srcAt(t - start), w, h)?.also { decoded += it }
+        else null
+    val pa = pic(m?.a, m?.aStart ?: 0.0)
+    val pb = pic(m?.b, m?.bStart ?: 0.0)
     val floats = doc.overlays.filter { it.kind == OV_VIDEO && t >= it.at && t < it.end }.mapNotNull { o ->
         val (ow, oh) = o.decodeSize(max(w, h))
         videoFrame(Store.assetPath(projectId, o.src), o.inS + t - o.at, ow, oh)?.let { o.videoKey to it }
     }.toMap()
     val bmp = ImageBitmap(w, h)
     CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bmp), Size(w.toFloat(), h.toFloat())) {
-        drawFrame(doc, clip, picture, t, images + floats, OverlayArt())
+        drawFrame(doc, m, pa, pb, t, images + floats, OverlayArt())
     }
-    video?.let(::releaseFrame)
+    decoded.forEach(::releaseFrame)
     floats.values.forEach(::releaseFrame)
     bmp
 }
@@ -571,11 +605,34 @@ fun overlayReader(projectId: String, o: Overlay, from: Double, side: Int, fps: I
     return FrameReader(Store.assetPath(projectId, o.src), o.inS + from, o.length - from, "PTS-STARTPTS", w, h, fps)
 }
 
-/** A main clip's reader opened ahead of time, its first frame already decoded. */
-class Opened(val clip: VClip, val reader: FrameReader, val first: ImageBitmap?) {
+/**
+ * Frames of a main clip for playback from [reader], decoded a few ahead on their own (in [scope]); the first is
+ * due at timeline second [t0], the rest one every 1/[fps] s.
+ */
+class Feed(private val reader: FrameReader, private val t0: Double, private val fps: Int, scope: CoroutineScope) {
+    private val frames = Channel<ImageBitmap>(6)
+    private var taken = 0
+    private val pump = scope.launch(Dispatchers.IO) {
+        while (true) frames.send(reader.next() ?: break)
+        frames.close()
+    }
+
+    /** The newest frame due by timeline second [t], the ones passed over freed; null when none is new. */
+    suspend fun frameAt(t: Double): ImageBitmap? {
+        var got: ImageBitmap? = null
+        while (t0 + taken / fps.toDouble() <= t + .5 / fps) {
+            val f = frames.receiveCatching().getOrNull() ?: break
+            got?.let(::releaseFrame)
+            got = f
+            taken++
+        }
+        return got
+    }
+
     fun close() {
+        pump.cancel()
         reader.close()
-        first?.let(::releaseFrame)
+        while (true) releaseFrame(frames.tryReceive().getOrNull() ?: break)
     }
 }
 

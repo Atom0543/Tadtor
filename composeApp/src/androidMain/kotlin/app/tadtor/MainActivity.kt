@@ -20,6 +20,9 @@ import kotlinx.coroutines.CompletableDeferred
 /** What the Android parts of the app need from the running activity. */
 object Droid {
     lateinit var context: Context
+    // the activity showing the app, while there is one; full screen hides its bars
+    internal var activity: android.app.Activity? = null
+    internal var full = false
     internal var openOne: ActivityResultLauncher<Array<String>>? = null
     internal var openMany: ActivityResultLauncher<Array<String>>? = null
     // the file picker that is open, waiting for the user's choice
@@ -30,6 +33,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Droid.context = applicationContext
+        Droid.activity = this
         Droid.openOne = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             Droid.picking?.complete(listOfNotNull(uri))
         }
@@ -44,5 +48,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             Box(Modifier.fillMaxSize().safeDrawingPadding()) { App() }
         }
+    }
+
+    override fun onDestroy() {
+        if (Droid.activity === this) Droid.activity = null
+        super.onDestroy()
     }
 }

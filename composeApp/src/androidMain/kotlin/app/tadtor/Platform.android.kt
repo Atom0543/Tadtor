@@ -147,9 +147,16 @@ actual fun releaseFrame(frame: ImageBitmap) {
     frame.asAndroidBitmap().recycle()
 }
 
-actual fun setFullScreen(on: Boolean) {}
+/** Full screen hides the status and navigation bars; a swipe from the edge shows them for a moment. */
+actual fun setFullScreen(on: Boolean) {
+    val window = Droid.activity?.window ?: return
+    val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+    bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (on) bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars()) else bars.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    Droid.full = on
+}
 
-actual fun isFullScreen() = false
+actual fun isFullScreen() = Droid.full
 
 actual fun mcpEndpoint() = ""
 

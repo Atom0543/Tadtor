@@ -104,7 +104,10 @@ private var encoderArgs: List<String>? = null
  */
 suspend fun h264Args(): List<String> {
     encoderArgs?.let { return it }
-    val chips = listOf(
+    val chips = if (ON_ANDROID) listOf(
+        // the phone's video chip through Android's MediaCodec; it takes a bit rate rather than a quality
+        listOf("-c:v", "h264_mediacodec", "-ndk_codec", "1", "-b:v", "16M", "-pix_fmt", "nv12"),
+    ) else listOf(
         listOf("-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "23", "-pix_fmt", "nv12"),
         listOf("-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0", "-pix_fmt", "yuv420p"),
         listOf("-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23", "-pix_fmt", "nv12"),

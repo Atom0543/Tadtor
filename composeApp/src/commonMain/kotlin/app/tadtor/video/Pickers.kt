@@ -4,6 +4,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -136,7 +139,7 @@ fun FontPicker(current: String, art: OverlayArt, onPick: (String) -> Unit, onAdd
         }
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.width(560.dp).height(640.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 640.dp).fillMaxHeight().clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(tr("เลือกฟอนต์", "Choose a font"), style = MaterialTheme.typography.titleLarge)
             SearchBox(query, tr("ค้นหาชื่อฟอนต์", "Search font names"), { query = it }, Modifier.fillMaxWidth())
             Chips(listOf(tr("ทั้งหมด", "All"), tr("ภาษาไทย", "Thai")) + kinds.map { tr(it.second, it.first) } + tr("ของฉัน", "Mine"), kind) { kind = it }

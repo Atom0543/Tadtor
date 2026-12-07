@@ -116,3 +116,6 @@ actual fun removeBackground(image: androidx.compose.ui.graphics.ImageBitmap, mod
     out.makeImageSnapshot().toComposeImageBitmap()
 }.getOrNull()
 
+
+@androidx.compose.runtime.Composable
+actual fun SystemBack(enabled: Boolean, onBack: () -> Unit) {}

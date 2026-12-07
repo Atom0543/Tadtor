@@ -86,6 +86,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.tadtor.BackBar
+import app.tadtor.compact
 import app.tadtor.Gap
 import app.tadtor.History
 import app.tadtor.NumberField
@@ -188,58 +189,73 @@ internal fun NewImageSetup(meta: ProjectMeta, onCreate: (ImageDoc) -> Unit) {
         Triple(tr("แนวตั้ง", "Portrait"), 1080, 1920),
         Triple(tr("ปก YouTube", "YouTube thumbnail"), 1280, 720),
     )
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(760.dp)) {
-            Text(tr("เริ่มโปรเจกต์รูปภาพ", "Start the image project"), style = MaterialTheme.typography.headlineSmall)
+    @Composable
+    fun fromPicture(modifier: Modifier) = Column(
+        modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(12.dp))
+            .clickable {
+                scope.launch {
+                    val path = pickFiles(pickTitle, pictureExts, multiple = false).firstOrNull() ?: return@launch
+                    val got = withContext(Dispatchers.IO) { runCatching { importPicture(meta.id, path) }.getOrNull() }
+                    if (got == null) { error = true; return@launch }
+                    val (file, img) = got
+                    val base = ImageDoc(img.width, img.height, 0)
+                    onCreate(base.copy(layers = listOf(newLayer(file, img, base, 1f))))
+                }
+            }
+            .padding(20.dp),
+    ) {
+        Icon(Icons.Outlined.Image, null, Modifier.size(28.dp), tint = Palette.image)
+        Spacer(Modifier.height(12.dp))
+        Text(tr("เริ่มจากรูป", "From a picture"), style = MaterialTheme.typography.titleMedium)
+        Text(tr("ผืนผ้าใบจะมีขนาดเท่ารูปที่เลือก", "The canvas takes the picture's size"), style = MaterialTheme.typography.bodySmall, color = Palette.textDim)
+        if (error) Text(tr("เปิดรูปนี้ไม่ได้ ลองรูปอื่น", "Could not open that picture. Try another."), style = MaterialTheme.typography.bodySmall, color = Palette.danger)
+    }
+    @Composable
+    fun blank(modifier: Modifier, small: Boolean) = Column(modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(12.dp)).padding(20.dp)) {
+        Icon(Icons.Outlined.CropFree, null, Modifier.size(28.dp), tint = Palette.image)
+        Spacer(Modifier.height(12.dp))
+        Text(tr("ผืนผ้าใบว่าง", "Blank canvas"), style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(10.dp))
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((label, pw, ph) in presets) {
+                val on = w.roundToInt() == pw && h.roundToInt() == ph
+                Column(
+                    Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) Palette.accent.copy(alpha = .14f) else Palette.raised)
+                        .border(1.dp, if (on) Palette.accent else Color.Transparent, RoundedCornerShape(8.dp))
+                        .clickable { w = pw.toFloat(); h = ph.toFloat() }.padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelMedium)
+                    Text("$pw×$ph", style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NumberField(tr("กว้าง", "W"), w, {}, { w = it }, if (small) Modifier.weight(1f) else Modifier.width(120.dp), suffix = "px", min = 16f, max = 8000f)
+            Gap(8)
+            NumberField(tr("สูง", "H"), h, {}, { h = it }, if (small) Modifier.weight(1f) else Modifier.width(120.dp), suffix = "px", min = 16f, max = 8000f)
+            if (!small) Spacer(Modifier.weight(1f))
+            if (!small) Button(onClick = { onCreate(ImageDoc(w.roundToInt(), h.roundToInt())) }) { Text(tr("สร้าง", "Create")) }
+        }
+        if (small) {
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = { onCreate(ImageDoc(w.roundToInt(), h.roundToInt())) }, Modifier.fillMaxWidth()) { Text(tr("สร้าง", "Create")) }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val title = @Composable { Text(tr("เริ่มโปรเจกต์รูปภาพ", "Start the image project"), style = MaterialTheme.typography.headlineSmall) }
+        if (compact) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // a phone: the two ways to start, one above the other
+            title()
+            fromPicture(Modifier.fillMaxWidth())
+            blank(Modifier.fillMaxWidth(), true)
+        } else Column(Modifier.width(760.dp)) {
+            title()
             Spacer(Modifier.height(20.dp))
             Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(12.dp))
-                        .clickable {
-                            scope.launch {
-                                val path = pickFiles(pickTitle, pictureExts, multiple = false).firstOrNull() ?: return@launch
-                                val got = withContext(Dispatchers.IO) { runCatching { importPicture(meta.id, path) }.getOrNull() }
-                                if (got == null) { error = true; return@launch }
-                                val (file, img) = got
-                                val base = ImageDoc(img.width, img.height, 0)
-                                onCreate(base.copy(layers = listOf(newLayer(file, img, base, 1f))))
-                            }
-                        }
-                        .padding(20.dp),
-                ) {
-                    Icon(Icons.Outlined.Image, null, Modifier.size(28.dp), tint = Palette.image)
-                    Spacer(Modifier.height(12.dp))
-                    Text(tr("เริ่มจากรูป", "From a picture"), style = MaterialTheme.typography.titleMedium)
-                    Text(tr("ผืนผ้าใบจะมีขนาดเท่ารูปที่เลือก", "The canvas takes the picture's size"), style = MaterialTheme.typography.bodySmall, color = Palette.textDim)
-                    if (error) Text(tr("เปิดรูปนี้ไม่ได้ ลองรูปอื่น", "Could not open that picture. Try another."), style = MaterialTheme.typography.bodySmall, color = Palette.danger)
-                }
-                Column(Modifier.weight(1.4f).clip(RoundedCornerShape(12.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(12.dp)).padding(20.dp)) {
-                    Icon(Icons.Outlined.CropFree, null, Modifier.size(28.dp), tint = Palette.image)
-                    Spacer(Modifier.height(12.dp))
-                    Text(tr("ผืนผ้าใบว่าง", "Blank canvas"), style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for ((label, pw, ph) in presets) {
-                            val on = w.roundToInt() == pw && h.roundToInt() == ph
-                            Column(
-                                Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) Palette.accent.copy(alpha = .14f) else Palette.raised)
-                                    .border(1.dp, if (on) Palette.accent else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .clickable { w = pw.toFloat(); h = ph.toFloat() }.padding(horizontal = 10.dp, vertical = 7.dp),
-                            ) {
-                                Text(label, style = MaterialTheme.typography.labelMedium)
-                                Text("$pw×$ph", style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        NumberField(tr("กว้าง", "W"), w, {}, { w = it }, Modifier.width(120.dp), suffix = "px", min = 16f, max = 8000f)
-                        Gap(8)
-                        NumberField(tr("สูง", "H"), h, {}, { h = it }, Modifier.width(120.dp), suffix = "px", min = 16f, max = 8000f)
-                        Spacer(Modifier.weight(1f))
-                        Button(onClick = { onCreate(ImageDoc(w.roundToInt(), h.roundToInt())) }) { Text(tr("สร้าง", "Create")) }
-                    }
-                }
+                fromPicture(Modifier.weight(1f).fillMaxHeight())
+                blank(Modifier.weight(1.4f), false)
             }
         }
     }
@@ -250,6 +266,9 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
     val history = remember(meta.id) { History(initial) }
     val doc = history.current
     var selected by remember { mutableStateOf<String?>(null) }
+    // on a phone: which panel shows under the canvas; picking a layer brings up its settings
+    var panel by remember { mutableStateOf(PANEL_LAYERS) }
+    LaunchedEffect(selected) { if (selected != null) panel = PANEL_PROPS }
     var cropping by remember { mutableStateOf<String?>(null) }
     var importError by remember { mutableStateOf("") }
     var exportOpen by remember { mutableStateOf(false) }
@@ -357,20 +376,19 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
             Gap(8)
         }
         if (importError.isNotEmpty()) ErrorStrip(tr("เปิดไฟล์นี้เป็นรูปไม่ได้: ", "Could not open as a picture: ") + importError) { importError = "" }
-        Row(Modifier.fillMaxSize()) {
-            LayersPanel(doc, images, selected, onSelect = { selected = it; focus.requestFocus() }, onAdd = ::addPictures, onToggle = { id -> change(id) { it.copy(visible = !it.visible) } })
-            Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
-            CanvasArea(
-                doc, images, selected,
-                modifier = Modifier.weight(1f),
+        @Composable
+        fun layers(modifier: Modifier) = LayersPanel(doc, images, selected, onSelect = { selected = it; focus.requestFocus() }, onAdd = ::addPictures, onToggle = { id -> change(id) { it.copy(visible = !it.visible) } }, modifier = modifier)
+        @Composable
+        fun canvas(modifier: Modifier) = CanvasArea(
+            doc, images, selected,
+            modifier = modifier,
                 onSelect = { selected = it; focus.requestFocus() },
                 onPreview = { history.preview(it) },
                 onCommit = { history.commitPreview(); save(history.current) },
-            )
-            Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
-            val layer = doc.layers.firstOrNull { it.id == selected }
-            PropertiesPanel(
-                doc, layer,
+        )
+        @Composable
+        fun properties(modifier: Modifier) = PropertiesPanel(
+            doc, doc.layers.firstOrNull { it.id == selected },
                 onDoc = ::commit,
                 onPreview = ::preview,
                 onChange = ::change,
@@ -389,8 +407,28 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 },
                 onDelete = { id -> commit(doc.copy(layers = doc.layers.filter { it.id != id })); selected = null },
                 onCrop = { cropping = it },
-                onCutout = ::cutout,
-            )
+            onCutout = ::cutout,
+            modifier = modifier,
+        )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (compact) {
+                // a phone: the canvas on top; under it either the layers or the settings, switched by two tabs
+                Column(Modifier.fillMaxSize()) {
+                    canvas(Modifier.weight(1f).fillMaxWidth())
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+                    Row(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PanelTab(tr("เลเยอร์", "Layers"), panel == PANEL_LAYERS, Modifier.weight(1f)) { panel = PANEL_LAYERS }
+                        PanelTab(tr("ปรับแต่ง", "Adjust"), panel == PANEL_PROPS, Modifier.weight(1f)) { panel = PANEL_PROPS }
+                    }
+                    if (panel == PANEL_LAYERS) layers(Modifier.weight(.9f).fillMaxWidth()) else properties(Modifier.weight(.9f).fillMaxWidth())
+                }
+            } else Row(Modifier.fillMaxSize()) {
+                layers(Modifier.width(240.dp))
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                canvas(Modifier.weight(1f))
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                properties(Modifier.width(280.dp))
+            }
         }
     }
 
@@ -437,8 +475,8 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
 }
 
 @Composable
-internal fun LayersPanel(doc: ImageDoc, images: Map<String, ImageBitmap>, selected: String?, onSelect: (String?) -> Unit, onAdd: () -> Unit, onToggle: (String) -> Unit) {
-    Column(Modifier.width(240.dp).fillMaxHeight().background(Palette.panel)) {
+internal fun LayersPanel(doc: ImageDoc, images: Map<String, ImageBitmap>, selected: String?, onSelect: (String?) -> Unit, onAdd: () -> Unit, onToggle: (String) -> Unit, modifier: Modifier = Modifier.width(240.dp)) {
+    Column(modifier.fillMaxHeight().background(Palette.panel)) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("เลเยอร์", "Layers"), style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.weight(1f))
@@ -647,8 +685,9 @@ internal fun PropertiesPanel(
     onDelete: (String) -> Unit,
     onCrop: (String) -> Unit,
     onCutout: (String) -> Unit,
+    modifier: Modifier = Modifier.width(280.dp),
 ) {
-    Column(Modifier.width(280.dp).fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
+    Column(modifier.fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
         if (layer == null) {
             Text(tr("ผืนผ้าใบ", "Canvas"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, top = 14.dp))
             PanelSection(tr("ขนาด", "Size")) {
@@ -762,4 +801,17 @@ private fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
         Gap(10)
         Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
     }
+}
+
+private const val PANEL_LAYERS = 0
+private const val PANEL_PROPS = 1
+
+/** One half of the phone's switch between the layers and the settings. */
+@Composable
+private fun PanelTab(label: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).background(if (on) Palette.accent.copy(alpha = .16f) else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) Palette.accent else Palette.textDim) }
 }

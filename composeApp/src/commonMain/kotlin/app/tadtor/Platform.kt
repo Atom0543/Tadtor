@@ -73,3 +73,7 @@ expect fun mcpEndpoint(): String
 
 /** The command that links a stdio-only MCP client (Claude Desktop) to the app; null when not run from an install. */
 expect fun mcpBridge(): List<String>?
+
+/** Runs [onBack] for the phone's Back button or gesture while [enabled]; nothing on Windows. */
+@androidx.compose.runtime.Composable
+expect fun SystemBack(enabled: Boolean, onBack: () -> Unit)

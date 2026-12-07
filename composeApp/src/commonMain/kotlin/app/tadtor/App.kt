@@ -149,6 +149,7 @@ fun App() {
 /** Top bar of every screen except home: back, title, then the screen's own actions. */
 @Composable
 fun BackBar(title: String, onBack: () -> Unit, dot: Color? = null, onTitle: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    SystemBack(true, onBack)
     Row(
         Modifier.fillMaxWidth().height(52.dp).background(Palette.panel).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -159,11 +160,14 @@ fun BackBar(title: String, onBack: () -> Unit, dot: Color? = null, onTitle: (() 
             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
             Spacer(Modifier.width(8.dp))
         }
-        Text(
-            title, style = MaterialTheme.typography.titleMedium,
-            modifier = if (onTitle != null) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onTitle).padding(horizontal = 6.dp, vertical = 4.dp) else Modifier,
-        )
-        Spacer(Modifier.weight(1f))
+        // the title takes the room the actions leave, and shortens with … only when it has to
+        Box(Modifier.weight(1f)) {
+            Text(
+                title, style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = if (onTitle != null) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onTitle).padding(horizontal = 6.dp, vertical = 4.dp) else Modifier,
+            )
+        }
         actions()
     }
 }
@@ -260,3 +264,6 @@ private fun LangRow(name: String, other: String, selected: Boolean, onClick: () 
         Text(other, style = MaterialTheme.typography.bodyMedium, color = Palette.textFaint)
     }
 }
+
+/** A phone-sized window (under 600 dp wide or 480 dp tall): screens stack their panels instead of setting them side by side. */
+val androidx.compose.foundation.layout.BoxWithConstraintsScope.compact: Boolean get() = maxWidth < 600.dp || maxHeight < 480.dp

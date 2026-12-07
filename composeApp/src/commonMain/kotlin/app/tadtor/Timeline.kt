@@ -104,7 +104,7 @@ private val steps = doubleArrayOf(.1, .2, .5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 6
 
 /**
  * Lanes of blocks over a time ruler, with a playhead. Drag a block to move it, its edges to trim it,
- * the ruler to scrub. Ctrl+click adds to the selection. Mouse wheel scrolls, Shift+wheel scrolls sideways, Ctrl+wheel zooms.
+ * the ruler to scrub. Ctrl+click adds to the selection. Mouse wheel scrolls, Shift+wheel scrolls sideways, Ctrl+wheel zooms; on a touch screen two fingers zoom and scroll.
  * Drags report live (`commit` false) then once at the end (`commit` true); trim deltas are measured
  * from where the drag started.
  */
@@ -121,7 +121,8 @@ fun Timeline(
     onReorder: (id: String, index: Int) -> Unit,
     onTrim: (id: String, dLeft: Double, dRight: Double, commit: Boolean) -> Unit,
 ) {
-    var pps by remember { mutableStateOf(60f) }
+    val dens = androidx.compose.ui.platform.LocalDensity.current.density
+    var pps by remember { mutableStateOf(60f * dens) }
     var scrollX by remember { mutableStateOf(0f) }
     var scrollY by remember { mutableStateOf(0f) }
     var ghost by remember { mutableStateOf<Pair<String, Float>?>(null) }
@@ -161,7 +162,7 @@ fun Timeline(
                             val d = ch.scrollDelta
                             if (ev.keyboardModifiers.isCtrlPressed) {
                                 val t = tOf(ch.position.x)
-                                pps = (pps * if (d.y < 0) 1.2f else 1 / 1.2f).coerceIn(4f, 600f)
+                                pps = (pps * if (d.y < 0) 1.2f else 1 / 1.2f).coerceIn(4f * dens, 600f * dens)
                                 scrollX = max(0f, (t * pps).toFloat() - (ch.position.x - labelW))
                             } else if (ev.keyboardModifiers.isShiftPressed || abs(d.x) > abs(d.y)) {
                                 scrollX = max(0f, scrollX + (if (abs(d.x) > abs(d.y)) d.x else d.y) * 40f)
@@ -221,7 +222,7 @@ fun Timeline(
                         lanesNow.forEach { ln -> ln.items.forEach { if (it.id != t?.id) { snaps += it.start; snaps += it.start + it.length } } }
                         fun snap(v: Double): Double {
                             val near = snaps.minByOrNull { abs(it - v) } ?: return v
-                            return if (abs(near - v) * pps < 8f) near else v
+                            return if (abs(near - v) * pps < 8.dp.toPx()) near else v
                         }
                         var moved = false
                         var lastStart = t?.start ?: 0.0
@@ -232,9 +233,23 @@ fun Timeline(
                             val e = awaitPointerEvent()
                             val c = e.changes.firstOrNull { it.id == ch.id } ?: break
                             if (!c.pressed) break
+                            val down = e.changes.filter { it.pressed }
+                            // two fingers on empty space or the ruler: spread to zoom, slide to scroll
+                            if (down.size >= 2 && action == ACT_SEEK) {
+                                val a = down[0]
+                                val b = down[1]
+                                val span = abs(a.position.x - b.position.x)
+                                val span0 = abs(a.previousPosition.x - b.previousPosition.x)
+                                val mid = (a.position.x + b.position.x) / 2
+                                val at = tOf((a.previousPosition.x + b.previousPosition.x) / 2)
+                                if (span0 > 10f) pps = (pps * span / span0).coerceIn(4f * dens, 600f * dens)
+                                scrollX = max(0f, (at * pps).toFloat() - (mid - labelW))
+                                down.forEach { it.consume() }
+                                continue
+                            }
                             c.consume()
                             val dx = c.position.x - p0.x
-                            if (!moved && abs(dx) < 3f && abs(c.position.y - p0.y) < 3f) continue
+                            if (!moved && abs(dx) < 3.dp.toPx() && abs(c.position.y - p0.y) < 3.dp.toPx()) continue
                             moved = true
                             val dt = (dx / pps).toDouble()
                             if (action == ACT_SEEK) {
@@ -281,16 +296,16 @@ fun Timeline(
             val textStyle = TextStyle(color = Palette.textDim, fontSize = 11.sp)
             // ruler
             drawRect(Palette.ground, Offset(0f, 0f), Size(size.width, rulerH))
-            val step = steps.firstOrNull { it * pps >= 70 } ?: 600.0
+            val step = steps.firstOrNull { it * pps >= 70.dp.toPx() } ?: 600.0
             val minor = step / 5
             var tick = floor(tOf(labelW) / minor) * minor
             while (xOf(tick) < size.width) {
                 val x = xOf(tick)
                 val major = abs(tick / step - (tick / step).roundToInt()) < 1e-6
                 if (x >= labelW) {
-                    drawLine(if (major) Palette.textFaint else Palette.line, Offset(x, rulerH - if (major) 10f else 5f), Offset(x, rulerH), 1f)
+                    drawLine(if (major) Palette.textFaint else Palette.line, Offset(x, rulerH - (if (major) 10 else 5).dp.toPx()), Offset(x, rulerH), 1f)
                     // a fixed box: without one the text gets only the room left to the right edge, which can be none and throws
-                    if (major) drawText(measurer, fmtTime(tick).removeSuffix(".0"), Offset(x + 4f, 3f), textStyle, maxLines = 1, size = Size(64f, rulerH - 3f))
+                    if (major) drawText(measurer, fmtTime(tick).removeSuffix(".0"), Offset(x + 4.dp.toPx(), 2.dp.toPx()), textStyle, maxLines = 1, size = Size(64.dp.toPx(), rulerH - 2.dp.toPx()))
                 }
                 tick += minor
             }

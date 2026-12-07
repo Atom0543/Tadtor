@@ -1,5 +1,7 @@
 package app.tadtor.video
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -7,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.focus.onFocusChanged
+import app.tadtor.ON_ANDROID
 import app.tadtor.ALIGN_CENTER
 import app.tadtor.ALIGN_LEFT
 import app.tadtor.ALIGN_RIGHT
@@ -125,7 +129,10 @@ fun ProjectPanel(doc: VideoDoc, background: Boolean, onDoc: (VideoDoc) -> Unit) 
         PanelDivider()
     }
     Text(
-        tr(
+        if (ON_ANDROID) tr(
+            "แตะพื้นที่ว่างบนจอเพื่อเปลี่ยนสีพื้นหลัง เพิ่มสื่อจากแถบด้านล่าง ลากคลิปในแถววิดีโอเพื่อสลับลำดับ ลากขอบเพื่อตัดหัวท้าย แตะของบนจอเพื่อย้าย ย่อขยาย หมุน",
+            "Tap an empty part of the frame to change the background colour. Add media from the bar at the bottom. Drag clips on the video row to reorder, drag edges to trim. Tap things on screen to move, resize, rotate.",
+        ) else tr(
             "คลิกพื้นที่ว่างบนจอเพื่อเปลี่ยนสีพื้นหลัง ลากสื่อจากแผงซ้ายไปวางบนจอหรือไทม์ไลน์ได้ ลากคลิปในแถววิดีโอเพื่อสลับลำดับ ลากขอบเพื่อตัดหัวท้าย กด S เพื่อแบ่งที่เส้นเวลา คลิกของบนจอเพื่อย้าย ย่อขยาย หมุน กด Ctrl ค้างแล้วคลิกเพื่อเลือกหลายชิ้น",
             "Click an empty part of the frame to change the background colour. Drag media from the left onto the frame or the timeline. Drag clips on the video row to reorder, drag edges to trim, S splits at the playhead. Click things on screen to move, resize, rotate. Ctrl+click picks several.",
         ),
@@ -522,7 +529,7 @@ private fun SpeedCurveEditor(clip: VClip, onPreview: ((VClip) -> VClip) -> Unit,
 fun ImageProjectPicker(currentId: String, onClose: () -> Unit, onPick: (ProjectMeta) -> Unit) {
     val projects = remember { Store.listProjects().filter { it.type == TYPE_IMAGE && it.id != currentId } }
     Dialog(onDismissRequest = onClose) {
-        Column(Modifier.width(460.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(20.dp)) {
+        Column(Modifier.widthIn(max = 460.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(20.dp)) {
             Text(tr("ใส่งานจากโปรเจกต์รูปภาพ", "Insert an image project"), style = MaterialTheme.typography.titleLarge)
             Text(tr("จะเข้ามาเป็นกลุ่ม แยกกลุ่มได้ทีหลัง", "It comes in as a group you can split later"), style = MaterialTheme.typography.bodySmall, color = Palette.textDim)
             Spacer(Modifier.height(14.dp))
@@ -558,18 +565,44 @@ fun NewVideoDialog(onClose: () -> Unit, onFiles: (Triple<Int, Int, Int>) -> Unit
     var rh by remember { mutableStateOf(5) }
     val shape = Triple(aspect, rw, rh)
     Dialog(onDismissRequest = onClose, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.width(720.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp)) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(horizontal = 12.dp)) {
+        // a phone: the shapes as a list, one under the other
+        val small = maxWidth < 600.dp
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.raised).verticalScroll(rememberScrollState()).padding(if (small) 18.dp else 24.dp)) {
             Text(tr("วิดีโอใหม่", "New video"), style = MaterialTheme.typography.titleLarge)
             Text(tr("เลือกสัดส่วนภาพ แล้วเลือกว่าจะเริ่มอย่างไร", "Pick the frame shape, then how to start"), style = MaterialTheme.typography.bodyMedium, color = Palette.textDim)
             Spacer(Modifier.height(18.dp))
-            Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val shapes = listOf(
+            val shapes = listOf(
                     Triple(ASPECT_16_9, tr("แนวนอน 16:9", "Landscape 16:9"), "YouTube"),
                     Triple(ASPECT_9_16, tr("แนวตั้ง 9:16", "Portrait 9:16"), "TikTok · Reels · Shorts"),
                     Triple(ASPECT_1_1, tr("จัตุรัส 1:1", "Square 1:1"), tr("โพสต์", "Posts")),
                     Triple(ASPECT_SOURCE, tr("ตามวิดีโอ", "Like the video"), tr("ใช้สัดส่วนวิดีโอแรก", "Its first video's shape")),
                     Triple(ASPECT_CUSTOM, tr("กำหนดเอง", "Custom"), tr("เช่น 4:5 21:9", "Such as 4:5, 21:9")),
                 )
+            if (small) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((a, name, use) in shapes) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(if (aspect == a) Palette.accent.copy(alpha = .12f) else Color.Transparent)
+                            .border(if (aspect == a) 2.dp else 1.dp, if (aspect == a) Palette.accent else Palette.line, RoundedCornerShape(10.dp))
+                            .clickable { aspect = a }.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            if (a == ASPECT_SOURCE) Icon(Icons.Outlined.VideoLibrary, null, Modifier.size(28.dp), tint = Palette.video)
+                            else {
+                                val (w, h) = if (a == ASPECT_CUSTOM) ratioSize(rw, rh, 26) else frameSize(a, 26)
+                                Box(Modifier.size(w.dp, h.dp).clip(RoundedCornerShape(4.dp)).background(Palette.video.copy(alpha = .25f)).border(2.dp, Palette.video, RoundedCornerShape(4.dp)))
+                            }
+                        }
+                        Gap(14)
+                        Column {
+                            Text(name, style = MaterialTheme.typography.titleSmall)
+                            Text(use, style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, maxLines = 1)
+                        }
+                    }
+                }
+            } else Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 for ((a, name, use) in shapes) {
                     Column(
                         Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
@@ -602,12 +635,16 @@ fun NewVideoDialog(onClose: () -> Unit, onFiles: (Triple<Int, Int, Int>) -> Unit
                 }
             }
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (small) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StartChoice(Icons.Outlined.VideoLibrary, tr("เปิดวิดีโอจากเครื่อง", "Open videos"), tr("เลือกไฟล์แล้วเริ่มตัดต่อเลย", "Pick files and start editing"), aspect >= 0, Modifier.fillMaxWidth()) { onFiles(shape) }
+                StartChoice(Icons.Outlined.Add, tr("เริ่มแบบเปล่า", "Start empty"), tr("ใส่รูป วิดีโอ ข้อความทีหลัง เรียงเป็นสไลด์ได้", "Add pictures, videos, text later, like slides"), aspect >= 0, Modifier.fillMaxWidth()) { onBlank(shape) }
+            } else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StartChoice(Icons.Outlined.VideoLibrary, tr("เปิดวิดีโอจากเครื่อง", "Open videos"), tr("เลือกไฟล์แล้วเริ่มตัดต่อเลย", "Pick files and start editing"), aspect >= 0, Modifier.weight(1f)) { onFiles(shape) }
                 StartChoice(Icons.Outlined.Add, tr("เริ่มแบบเปล่า", "Start empty"), tr("ใส่รูป วิดีโอ ข้อความทีหลัง เรียงเป็นสไลด์ได้", "Add pictures, videos, text later, like slides"), aspect >= 0, Modifier.weight(1f)) { onBlank(shape) }
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = onClose) { Text(tr("ยกเลิก", "Cancel")) } }
+        }
         }
     }
 }

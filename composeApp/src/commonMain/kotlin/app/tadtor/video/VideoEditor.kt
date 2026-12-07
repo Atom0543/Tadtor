@@ -6,7 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +53,8 @@ import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -100,6 +104,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.tadtor.BackBar
+import app.tadtor.SystemBack
+import app.tadtor.compact
 import app.tadtor.BusyDialog
 import app.tadtor.CUTOUT_MODEL_URL
 import app.tadtor.ChoiceRow
@@ -188,6 +194,10 @@ private const val TAB_TEXT = 2
 private const val TAB_STICKER = 3
 private const val TAB_SUB = 4
 
+private const val SHEET_NONE = 0
+private const val SHEET_ADD = 1
+private const val SHEET_EDIT = 2
+
 private val textColor = Color(0xFF9B8CFF)
 private val stickerColor = Color(0xFF4FC3F7)
 private val subColor = Color(0xFFE8B04B)
@@ -252,6 +262,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var coverImg by remember { mutableStateOf<ImageBitmap?>(null) }
     var tab by remember { mutableStateOf(TAB_MEDIA) }
     var shelfOpen by remember { mutableStateOf(true) }
+    // on a phone held upright: which panel is slid up
+    var sheet by remember { mutableStateOf(SHEET_NONE) }
     val vframes = remember { mutableStateMapOf<String, ImageBitmap>() }
     var dragItem by remember { mutableStateOf<MediaItem?>(null) }
     var dragPos by remember { mutableStateOf(Offset.Zero) }
@@ -870,198 +882,182 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         onCommit = { history.commitPreview(); save(history.current) },
     )
 
-    Box(
-        Modifier.fillMaxSize().background(Palette.ground).focusRequester(focus).focusable()
-            .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) false
-                else if (e.key == KeyCode.Escape && full) { leaveFull(); true }
-                else if (e.isCtrlPressed && e.key == KeyCode.Z && !e.isShiftPressed) { undo(); true }
-                else if (e.isCtrlPressed && (e.key == KeyCode.Y || (e.key == KeyCode.Z && e.isShiftPressed))) { redo(); true }
-                else if (e.key == KeyCode.Spacebar) { toggle(); true }
-                else if (e.key == KeyCode.S && !e.isCtrlPressed) { split(); true }
-                else if (e.key == KeyCode.Delete) { delete(); true }
-                else false
-            },
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            BackBar(meta.name, onBack, dot = typeColor(meta.type), onTitle = { renaming = true }) {
-                ToolButton(Icons.AutoMirrored.Outlined.Undo, tr("ย้อนกลับ (Ctrl+Z)", "Undo (Ctrl+Z)"), ::undo, enabled = history.canUndo)
-                ToolButton(Icons.AutoMirrored.Outlined.Redo, tr("ทำซ้ำ (Ctrl+Y)", "Redo (Ctrl+Y)"), ::redo, enabled = history.canRedo)
-                Gap(12)
-                Button(onClick = { playback.stop(); exportOpen = true }, enabled = total > 0) { Text(tr("ส่งออก", "Export")) }
-                Gap(8)
-            }
-            if (error.isNotEmpty()) ErrorStrip(error) { error = "" }
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                // left: what to add
-                val tabs = listOf(
-                    Triple(Icons.Outlined.VideoLibrary, tr("สื่อ", "Media"), TAB_MEDIA), Triple(Icons.Outlined.LibraryMusic, tr("เสียง", "Audio"), TAB_AUDIO),
-                    Triple(Icons.Outlined.TextFields, tr("ข้อความ", "Text"), TAB_TEXT), Triple(Icons.Outlined.Subtitles, tr("ซับ", "Subtitles"), TAB_SUB), Triple(Icons.Outlined.EmojiEmotions, tr("ไอคอน", "Icons"), TAB_STICKER),
+    val tabs = listOf(
+        Triple(Icons.Outlined.VideoLibrary, tr("สื่อ", "Media"), TAB_MEDIA), Triple(Icons.Outlined.LibraryMusic, tr("เสียง", "Audio"), TAB_AUDIO),
+        Triple(Icons.Outlined.TextFields, tr("ข้อความ", "Text"), TAB_TEXT), Triple(Icons.Outlined.Subtitles, tr("ซับ", "Subtitles"), TAB_SUB), Triple(Icons.Outlined.EmojiEmotions, tr("ไอคอน", "Icons"), TAB_STICKER),
+    )
+
+    /** What can be added, for the open [tab]. */
+    @Composable
+    fun shelfBody() {
+        if (tab == TAB_STICKER) StickerShelf(::addSticker) else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val media = shelf.filter { it.kind != LIB_SOUND }
+            val sounds = shelf.filter { it.kind == LIB_SOUND }
+            if (tab == TAB_MEDIA && media.isEmpty()) {
+                AddButton(Icons.Outlined.VideoLibrary, txt.getValue("video"), tr("ต่อท้ายแถววิดีโอ", "Goes to the end of the video row")) { addVideos() }
+                AddButton(Icons.Outlined.Image, txt.getValue("still"), tr("รูปเป็นคลิปในแถววิดีโอ", "A picture as a clip on the video row")) { addPictures(true) }
+                AddButton(Icons.Outlined.CropPortrait, txt.getValue("blank"), tr("หน้าสีล้วนไว้ใส่ข้อความ เปลี่ยนสีได้", "A plain page for text; pick its colour")) { addColorSlide() }
+                AddButton(Icons.Outlined.AddPhotoAlternate, txt.getValue("over"), tr("วางทับวิดีโอ ย้าย ย่อ หมุนได้", "On top of the video; move, resize, rotate")) { addPictures(false) }
+                AddButton(Icons.Outlined.Collections, tr("จากโปรเจกต์รูปภาพ", "From an image project"), tr("เข้ามาเป็นกลุ่ม แยกได้ทีหลัง", "Comes in as a group you can split")) { picking = true }
+            } else if (tab == TAB_MEDIA) {
+                Text(tr("สื่อในโปรเจกต์", "Project media"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
+                for (row in (listOf<MediaItem?>(null) + media).chunked(3)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (m in row) {
+                        if (m == null) {
+                            Box(Modifier.weight(1f).aspectRatio(1f)) {
+                                var menu by remember { mutableStateOf(false) }
+                                Box(
+                                    Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).border(1.dp, Palette.line, RoundedCornerShape(8.dp)).clickable { menu = true },
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Icons.Outlined.Add, tr("เพิ่มสื่อ", "Add media"), Modifier.size(28.dp), tint = Palette.accent) }
+                                DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Palette.raised) {
+                                    DropdownMenuItem(text = { Text(txt.getValue("media")) }, leadingIcon = { Icon(Icons.Outlined.VideoLibrary, null, Modifier.size(18.dp)) }, onClick = { menu = false; shelfImport(false) })
+                                    DropdownMenuItem(text = { Text(txt.getValue("blank")) }, leadingIcon = { Icon(Icons.Outlined.CropPortrait, null, Modifier.size(18.dp)) }, onClick = { menu = false; addColorSlide() })
+                                    DropdownMenuItem(text = { Text(tr("จากโปรเจกต์รูปภาพ", "From an image project")) }, leadingIcon = { Icon(Icons.Outlined.Collections, null, Modifier.size(18.dp)) }, onClick = { menu = false; picking = true })
+                                }
+                            }
+                        } else {
+                            MediaTile(m, if (m.kind == LIB_VIDEO) thumbs[m.src] else images[m.src], Modifier.weight(1f).then(grab(m)), onOver = { scope.launch { place(listOf(m), over = true) } }) { scope.launch { place(listOf(m)) } }
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+                Text(tr("คลิกเพื่อต่อท้ายแถววิดีโอ · ปุ่มมุมรูปเพื่อวางซ้อน", "Click to add to the video row · corner button puts a picture on top"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+            } else if (tab == TAB_AUDIO && sounds.isEmpty()) {
+                AddButton(Icons.Outlined.LibraryMusic, txt.getValue("music"), tr("วางที่เส้นเวลา ลากย้ายได้", "Placed at the playhead; drag to move")) { addMusic() }
+                Text(
+                    tr("แยกเสียงจากวิดีโอ: คลิกคลิปในแถววิดีโอ แล้วกด \"แยกเสียง\" บนแถบเครื่องมือเหนือไทม์ไลน์", "To pull sound out of a video: click the clip on the video row, then \"Extract audio\" on the bar above the timeline."),
+                    style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
                 )
-                if (!shelfOpen) {
-                    // folded: a rail of tabs; any of them opens the panel again
-                    Column(Modifier.width(64.dp).fillMaxHeight().background(Palette.panel).padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ToolButton(Icons.Outlined.ChevronRight, tr("กางแผง", "Open panel"), { shelfOpen = true })
-                        for ((icon, label, id) in tabs) TabButton(icon, label, tab == id, Modifier.fillMaxWidth()) { tab = id; shelfOpen = true }
-                    }
-                } else Column(Modifier.width(300.dp).fillMaxHeight().background(Palette.panel)) {
-                    Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        for ((icon, label, id) in tabs) TabButton(icon, label, tab == id, Modifier.weight(1f)) { tab = id }
-                        ToolButton(Icons.Outlined.ChevronLeft, tr("พับเก็บแผง", "Fold panel"), { shelfOpen = false })
-                    }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
-                    if (tab == TAB_STICKER) StickerShelf(::addSticker) else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val media = shelf.filter { it.kind != LIB_SOUND }
-                        val sounds = shelf.filter { it.kind == LIB_SOUND }
-                        if (tab == TAB_MEDIA && media.isEmpty()) {
-                            AddButton(Icons.Outlined.VideoLibrary, txt.getValue("video"), tr("ต่อท้ายแถววิดีโอ", "Goes to the end of the video row")) { addVideos() }
-                            AddButton(Icons.Outlined.Image, txt.getValue("still"), tr("รูปเป็นคลิปในแถววิดีโอ", "A picture as a clip on the video row")) { addPictures(true) }
-                            AddButton(Icons.Outlined.CropPortrait, txt.getValue("blank"), tr("หน้าสีล้วนไว้ใส่ข้อความ เปลี่ยนสีได้", "A plain page for text; pick its colour")) { addColorSlide() }
-                            AddButton(Icons.Outlined.AddPhotoAlternate, txt.getValue("over"), tr("วางทับวิดีโอ ย้าย ย่อ หมุนได้", "On top of the video; move, resize, rotate")) { addPictures(false) }
-                            AddButton(Icons.Outlined.Collections, tr("จากโปรเจกต์รูปภาพ", "From an image project"), tr("เข้ามาเป็นกลุ่ม แยกได้ทีหลัง", "Comes in as a group you can split")) { picking = true }
-                        } else if (tab == TAB_MEDIA) {
-                            Text(tr("สื่อในโปรเจกต์", "Project media"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                            for (row in (listOf<MediaItem?>(null) + media).chunked(3)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (m in row) {
-                                    if (m == null) {
-                                        Box(Modifier.weight(1f).aspectRatio(1f)) {
-                                            var menu by remember { mutableStateOf(false) }
-                                            Box(
-                                                Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).border(1.dp, Palette.line, RoundedCornerShape(8.dp)).clickable { menu = true },
-                                                contentAlignment = Alignment.Center,
-                                            ) { Icon(Icons.Outlined.Add, tr("เพิ่มสื่อ", "Add media"), Modifier.size(28.dp), tint = Palette.accent) }
-                                            DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Palette.raised) {
-                                                DropdownMenuItem(text = { Text(txt.getValue("media")) }, leadingIcon = { Icon(Icons.Outlined.VideoLibrary, null, Modifier.size(18.dp)) }, onClick = { menu = false; shelfImport(false) })
-                                                DropdownMenuItem(text = { Text(txt.getValue("blank")) }, leadingIcon = { Icon(Icons.Outlined.CropPortrait, null, Modifier.size(18.dp)) }, onClick = { menu = false; addColorSlide() })
-                                                DropdownMenuItem(text = { Text(tr("จากโปรเจกต์รูปภาพ", "From an image project")) }, leadingIcon = { Icon(Icons.Outlined.Collections, null, Modifier.size(18.dp)) }, onClick = { menu = false; picking = true })
-                                            }
-                                        }
-                                    } else {
-                                        MediaTile(m, if (m.kind == LIB_VIDEO) thumbs[m.src] else images[m.src], Modifier.weight(1f).then(grab(m)), onOver = { scope.launch { place(listOf(m), over = true) } }) { scope.launch { place(listOf(m)) } }
-                                    }
-                                }
-                                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                            Text(tr("คลิกเพื่อต่อท้ายแถววิดีโอ · ปุ่มมุมรูปเพื่อวางซ้อน", "Click to add to the video row · corner button puts a picture on top"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
-                        } else if (tab == TAB_AUDIO && sounds.isEmpty()) {
-                            AddButton(Icons.Outlined.LibraryMusic, txt.getValue("music"), tr("วางที่เส้นเวลา ลากย้ายได้", "Placed at the playhead; drag to move")) { addMusic() }
-                            Text(
-                                tr("แยกเสียงจากวิดีโอ: คลิกคลิปในแถววิดีโอ แล้วกด \"แยกเสียง\" บนแถบเครื่องมือเหนือไทม์ไลน์", "To pull sound out of a video: click the clip on the video row, then \"Extract audio\" on the bar above the timeline."),
-                                style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
-                            )
-                        } else if (tab == TAB_AUDIO) {
-                            Row(
-                                Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, Palette.line, RoundedCornerShape(8.dp)).clickable { shelfImport(true) },
-                                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Outlined.Add, null, Modifier.size(20.dp), tint = Palette.accent)
-                                Gap(6)
-                                Text(tr("นำเข้าเสียง", "Import sound"), style = MaterialTheme.typography.labelLarge, color = Palette.accent)
-                            }
-                            val brought = sounds.filter { !it.extracted }
-                            val pulled = sounds.filter { it.extracted }
-                            if (brought.isNotEmpty()) {
-                                Text(tr("เสียงที่นำเข้า", "Imported sounds"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                                for (m in brought) SoundRow(m, strong = true, grab(m)) { scope.launch { place(listOf(m)) } }
-                            }
-                            if (pulled.isNotEmpty()) {
-                                Text(tr("เสียงที่แยกจากวิดีโอ", "Sound from videos"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                                for (m in pulled) SoundRow(m, strong = false, grab(m)) { scope.launch { place(listOf(m)) } }
-                            }
-                            Text(tr("คลิกเพื่อวางที่เส้นเวลา", "Click to place at the playhead"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
-                        } else if (tab == TAB_TEXT) {
-                            Button(onClick = { addText(textPresets[0]) }, modifier = Modifier.fillMaxWidth()) { Text(tr("+ เพิ่มข้อความ", "+ Add text")) }
-                            Text(tr("แบบสำเร็จรูป", "Styles"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
-                            for (pair in textPresets.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (p in pair) {
-                                    val img = remember(p, Fonts.faces) { art.text(p.copy(text = "Aa ข้อความ", size = p.size * .55f)) }
-                                    Box(
-                                        Modifier.weight(1f).height(64.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2C33))
-                                            .clickable { addText(p) }.padding(8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) { img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
-                                }
-                            }
-                        } else if (tab == TAB_SUB) {
-                            AddButton(Icons.Outlined.Subtitles, tr("ซับอัตโนมัติจากเสียงพูด", "Auto subtitles from speech"), tr("ถอดเสียงพูดในวิดีโอแล้ววางเป็นซับตามเวลาให้", "Turns the speech into timed subtitles")) { autoSubOpen = true }
-                            OutlinedButton(onClick = ::addSub, modifier = Modifier.fillMaxWidth()) { Text(tr("+ พิมพ์ซับเอง", "+ Type a subtitle")) }
-                            if (doc.subs.isNotEmpty()) {
-                                Text(tr("มีซับ ${doc.subs.size} บรรทัด อยู่ที่แถวซับบนไทม์ไลน์ คลิกบรรทัดเพื่อแก้คำ", "${doc.subs.size} lines on the subtitle row of the timeline; click one to fix it"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
-                                TextButton(onClick = { saveSrt() }, modifier = Modifier.fillMaxWidth()) { Text(tr("บันทึกเป็นไฟล์ .srt", "Save as .srt")) }
-                            }
-                        }
+            } else if (tab == TAB_AUDIO) {
+                Row(
+                    Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, Palette.line, RoundedCornerShape(8.dp)).clickable { shelfImport(true) },
+                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Add, null, Modifier.size(20.dp), tint = Palette.accent)
+                    Gap(6)
+                    Text(tr("นำเข้าเสียง", "Import sound"), style = MaterialTheme.typography.labelLarge, color = Palette.accent)
+                }
+                val brought = sounds.filter { !it.extracted }
+                val pulled = sounds.filter { it.extracted }
+                if (brought.isNotEmpty()) {
+                    Text(tr("เสียงที่นำเข้า", "Imported sounds"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
+                    for (m in brought) SoundRow(m, strong = true, grab(m)) { scope.launch { place(listOf(m)) } }
+                }
+                if (pulled.isNotEmpty()) {
+                    Text(tr("เสียงที่แยกจากวิดีโอ", "Sound from videos"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
+                    for (m in pulled) SoundRow(m, strong = false, grab(m)) { scope.launch { place(listOf(m)) } }
+                }
+                Text(tr("คลิกเพื่อวางที่เส้นเวลา", "Click to place at the playhead"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+            } else if (tab == TAB_TEXT) {
+                Button(onClick = { addText(textPresets[0]) }, modifier = Modifier.fillMaxWidth()) { Text(tr("+ เพิ่มข้อความ", "+ Add text")) }
+                Text(tr("แบบสำเร็จรูป", "Styles"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
+                for (pair in textPresets.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (p in pair) {
+                        val img = remember(p, Fonts.faces) { art.text(p.copy(text = "Aa ข้อความ", size = p.size * .55f)) }
+                        Box(
+                            Modifier.weight(1f).height(64.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2A2C33))
+                                .clickable { addText(p) }.padding(8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
                     }
                 }
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
-                preview(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { previewBox = it.boundsInRoot() })
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
-                // right: the selected thing
-                Column(Modifier.width(300.dp).fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
-                    val over = doc.overlays.firstOrNull { it.id == selected }
-                    val sound = doc.audio.firstOrNull { it.id == selected }
-                    val subSel = doc.subs.firstOrNull { it.id == selected }
-                    if (subSel != null) {
-                        SubPanel(
-                            subSel, doc, art,
-                            onPreview = { history.preview(it) }, onChange = ::commit,
-                            onAddFont = { apply -> addFont(apply) },
-                            onGo = { s -> sel = setOf(s.id); seek(s.at) },
-                            onSrt = { saveSrt() }, onAuto = { autoSubOpen = true }, onDelete = ::delete,
-                        )
-                    } else if (selClip != null) {
-                        ClipPanel(
-                            selClip,
-                            onPreview = { f -> history.preview(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
-                            onChange = { f -> commit(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
-                            onDelete = ::delete,
-                        )
-                    } else if (over != null) {
-                        val setO = { o: Overlay -> commit(history.current.copy(overlays = history.current.overlays.update(o.id) { o })) }
-                        OverlayPanel(
-                            over, playhead - over.at,
-                            onPreview = { o -> history.preview(history.current.copy(overlays = history.current.overlays.update(o.id) { o })) },
-                            onChange = setO,
-                            onSeek = ::seek,
-                            onUngroup = ::ungroup,
-                            onDelete = ::delete,
-                        ) {
-                            val spec = over.text
-                            if (over.kind == OV_TEXT && spec != null) {
-                                TextSection(
-                                    spec, art,
-                                    onPreview = { s -> history.preview(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(s, art) })) },
-                                    onChange = { s -> commit(history.committed.copy(overlays = history.committed.overlays.update(over.id) { it.restyled(s, art) })) },
-                                    onAddFont = { addFont { name -> commit(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(spec.copy(font = name), art) })) } },
-                                )
-                                EffectSection(over, setO)
-                            } else if (over.kind == OV_STICKER) {
-                                PanelSection(tr("สี", "Colour")) { ColorRow(over.tint, { setO(over.copy(tint = it)) }) }
-                            }
-                        }
-                    } else if (sound != null) {
-                        AudioClipPanel(
-                            sound,
-                            playhead - sound.at,
-                            { f -> history.preview(history.current.copy(audio = history.current.audio.update(sound.id, f))) },
-                            { f -> commit(history.current.copy(audio = history.current.audio.update(sound.id, f))) },
-                            ::seek,
-                            ::delete,
-                        )
-                    } else if (sel.size > 1) {
-                        PanelSection(tr("เลือกอยู่ ${sel.size} ชิ้น", "${sel.size} selected")) {
-                            Text(
-                                tr("กด \"จัดกลุ่ม\" บนแถบเครื่องมือ เพื่อให้ย้ายไปด้วยกัน", "Press \"Group\" on the tool bar to move them together."),
-                                style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
-                            )
-                        }
-                    } else {
-                        ProjectPanel(doc, BG_ID in sel, ::commit)
-                    }
+            } else if (tab == TAB_SUB) {
+                AddButton(Icons.Outlined.Subtitles, tr("ซับอัตโนมัติจากเสียงพูด", "Auto subtitles from speech"), tr("ถอดเสียงพูดในวิดีโอแล้ววางเป็นซับตามเวลาให้", "Turns the speech into timed subtitles")) { autoSubOpen = true }
+                OutlinedButton(onClick = ::addSub, modifier = Modifier.fillMaxWidth()) { Text(tr("+ พิมพ์ซับเอง", "+ Type a subtitle")) }
+                if (doc.subs.isNotEmpty()) {
+                    Text(tr("มีซับ ${doc.subs.size} บรรทัด อยู่ที่แถวซับบนไทม์ไลน์ คลิกบรรทัดเพื่อแก้คำ", "${doc.subs.size} lines on the subtitle row of the timeline; click one to fix it"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+                    TextButton(onClick = { saveSrt() }, modifier = Modifier.fillMaxWidth()) { Text(tr("บันทึกเป็นไฟล์ .srt", "Save as .srt")) }
                 }
             }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
-            // tool bar above the timeline
-            Row(Modifier.fillMaxWidth().height(46.dp).background(Palette.panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        }
+    }
+
+    /** Settings of the selected thing, or of the project when nothing is selected. */
+    @Composable
+    fun inspector() {
+        val over = doc.overlays.firstOrNull { it.id == selected }
+        val sound = doc.audio.firstOrNull { it.id == selected }
+        val subSel = doc.subs.firstOrNull { it.id == selected }
+        if (subSel != null) {
+            SubPanel(
+                subSel, doc, art,
+                onPreview = { history.preview(it) }, onChange = ::commit,
+                onAddFont = { apply -> addFont(apply) },
+                onGo = { s -> sel = setOf(s.id); seek(s.at) },
+                onSrt = { saveSrt() }, onAuto = { autoSubOpen = true }, onDelete = ::delete,
+            )
+        } else if (selClip != null) {
+            ClipPanel(
+                selClip,
+                onPreview = { f -> history.preview(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
+                onChange = { f -> commit(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
+                onDelete = ::delete,
+            )
+        } else if (over != null) {
+            val setO = { o: Overlay -> commit(history.current.copy(overlays = history.current.overlays.update(o.id) { o })) }
+            OverlayPanel(
+                over, playhead - over.at,
+                onPreview = { o -> history.preview(history.current.copy(overlays = history.current.overlays.update(o.id) { o })) },
+                onChange = setO,
+                onSeek = ::seek,
+                onUngroup = ::ungroup,
+                onDelete = ::delete,
+            ) {
+                val spec = over.text
+                if (over.kind == OV_TEXT && spec != null) {
+                    TextSection(
+                        spec, art,
+                        onPreview = { s -> history.preview(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(s, art) })) },
+                        onChange = { s -> commit(history.committed.copy(overlays = history.committed.overlays.update(over.id) { it.restyled(s, art) })) },
+                        onAddFont = { addFont { name -> commit(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(spec.copy(font = name), art) })) } },
+                    )
+                    EffectSection(over, setO)
+                } else if (over.kind == OV_STICKER) {
+                    PanelSection(tr("สี", "Colour")) { ColorRow(over.tint, { setO(over.copy(tint = it)) }) }
+                }
+            }
+        } else if (sound != null) {
+            AudioClipPanel(
+                sound,
+                playhead - sound.at,
+                { f -> history.preview(history.current.copy(audio = history.current.audio.update(sound.id, f))) },
+                { f -> commit(history.current.copy(audio = history.current.audio.update(sound.id, f))) },
+                ::seek,
+                ::delete,
+            )
+        } else if (sel.size > 1) {
+            PanelSection(tr("เลือกอยู่ ${sel.size} ชิ้น", "${sel.size} selected")) {
+                Text(
+                    tr("กด \"จัดกลุ่ม\" บนแถบเครื่องมือ เพื่อให้ย้ายไปด้วยกัน", "Press \"Group\" on the tool bar to move them together."),
+                    style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
+                )
+            }
+        } else {
+            ProjectPanel(doc, BG_ID in sel, ::commit)
+        }
+    }
+
+    /** Back to the start, play, the time and full screen. */
+    @Composable
+    fun playControls() {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Gap(8)
+            ToolButton(Icons.Outlined.SkipPrevious, tr("ไปต้น", "To start"), { seek(0.0) })
+            ToolButton(if (playback.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, tr("เล่น / หยุด (Space)", "Play / pause (Space)"), ::toggle)
+            Gap(6)
+            Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim)
+            Gap(10)
+            ToolButton(Icons.Outlined.Fullscreen, tr("ดูเต็มจอ", "Full screen"), ::enterFull)
+        }
+    }
+
+    /** The tool bar above the timeline: edits for the selection, then playback. */
+    @Composable
+    fun toolBar(small: Boolean) {
+        Row(Modifier.fillMaxWidth().height(if (small) 52.dp else 46.dp).background(Palette.panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // the edits scroll sideways when the screen is too narrow for all of them
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 ToolChip(Icons.Outlined.ContentCut, tr("แยก", "Split"), selected != null && inside || (selected == null && under != null)) { split() }
                 // only what applies to the selection shows
                 if (inside) {
@@ -1081,95 +1077,175 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     if (selClip.hasAudio && !selClip.muted && !selClip.curved) ToolChip(Icons.Outlined.GraphicEq, tr("แยกเสียง", "Extract audio"), true) { extractSound() }
                     ToolChip(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background"), true) { removeVideoBackground() }
                     ToolChip(Icons.Outlined.SwapHoriz, if (selClip.rev == null) tr("เล่นย้อนกลับ", "Reverse") else tr("เลิกย้อนกลับ", "Play forwards"), true) { reverse() }
-                }
-                Spacer(Modifier.weight(1f))
-                ToolButton(Icons.Outlined.SkipPrevious, tr("ไปต้น", "To start"), { seek(0.0) })
-                ToolButton(if (playback.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, tr("เล่น / หยุด (Space)", "Play / pause (Space)"), ::toggle)
-                Gap(6)
-                Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim)
-                Gap(10)
-                ToolButton(Icons.Outlined.Fullscreen, tr("ดูเต็มจอ", "Full screen"), ::enterFull)
             }
-            // row counts come from the saved project, so they stay put while a drag previews another row
-            val oLanes = overlayRows()
-            val aLanes = (history.committed.audio.maxOfOrNull { it.lane } ?: -1) + 2
-            val starts = doc.starts()
-            // subtitles get a row on top once there are any
-            val subRows = if (history.committed.subs.isNotEmpty()) 1 else 0
-            val subLane = (0 until subRows).map {
-                TLane(KIND_SUB, tr("ซับ", "Subs"), 34.dp, doc.subs.map { s -> TItem(s.id, s.at, s.length, subColor, s.text.replace('\n', ' '), leftRoom = s.at, rightRoom = 3600.0) })
             }
-            val lanes = subLane + (oLanes - 1 downTo 0).map { i ->
-                TLane(KIND_OVERLAY, tr("ชั้น ${i + 1}", "Layer ${i + 1}"), 40.dp, doc.overlays.filter { it.lane == i }.map { o ->
-                    TItem(
-                        o.id, o.at, o.length, if (o.kind == OV_TEXT) textColor else if (o.kind == OV_STICKER) stickerColor else if (o.kind == OV_VIDEO) Palette.video else Palette.image,
-                        (if (o.gid.isNotEmpty()) "🔗 " else "") + o.name,
-                        leftRoom = if (o.kind == OV_VIDEO) min(o.at, o.inS) else o.at, rightRoom = if (o.kind == OV_VIDEO) o.srcLen - o.inS - o.length else 3600.0,
-                        thumb = if (o.kind == OV_PICTURE) images[o.src] else if (o.kind == OV_VIDEO) thumbs[o.src] else null,
-                        strip = if (o.kind == OV_VIDEO) strips[o.src] else null, srcFrom = o.inS,
-                        marks = if (o.animated) o.keys.map { it.t }.filter { it >= 0 && it <= o.length } else emptyList(),
-                    )
-                })
-            } + TLane(KIND_MAIN, tr("ปก", "Cover"), 60.dp, doc.clips.mapIndexed { i, c ->
+            if (!small) playControls()
+        }
+    }
+
+    @Composable
+    fun timeline(modifier: Modifier) {
+        // row counts come from the saved project, so they stay put while a drag previews another row
+        val oLanes = overlayRows()
+        val aLanes = (history.committed.audio.maxOfOrNull { it.lane } ?: -1) + 2
+        val starts = doc.starts()
+        // subtitles get a row on top once there are any
+        val subRows = if (history.committed.subs.isNotEmpty()) 1 else 0
+        val subLane = (0 until subRows).map {
+            TLane(KIND_SUB, tr("ซับ", "Subs"), 34.dp, doc.subs.map { s -> TItem(s.id, s.at, s.length, subColor, s.text.replace('\n', ' '), leftRoom = s.at, rightRoom = 3600.0) })
+        }
+        val lanes = subLane + (oLanes - 1 downTo 0).map { i ->
+            TLane(KIND_OVERLAY, tr("ชั้น ${i + 1}", "Layer ${i + 1}"), 40.dp, doc.overlays.filter { it.lane == i }.map { o ->
                 TItem(
-                    c.id, starts[i], c.length, if (c.kind == CLIP_COLOR) Color(c.color.toInt()) else Palette.video, c.name,
-                    leftRoom = if (c.kind == CLIP_VIDEO) c.roomBefore() else 0.0,
-                    rightRoom = if (c.kind == CLIP_VIDEO) c.roomAfter() else 3600.0,
-                    thumb = if (c.kind == CLIP_VIDEO) thumbs[c.src] else if (c.kind == CLIP_IMAGE) images[c.src] else null, muted = c.muted && c.hasAudio,
-                    strip = if (c.kind == CLIP_VIDEO) strips[c.src] else null, srcFrom = c.inS, speed = c.speed, srcOf = if (c.curved) { t -> c.srcAt(t) } else null,
+                    o.id, o.at, o.length, if (o.kind == OV_TEXT) textColor else if (o.kind == OV_STICKER) stickerColor else if (o.kind == OV_VIDEO) Palette.video else Palette.image,
+                    (if (o.gid.isNotEmpty()) "🔗 " else "") + o.name,
+                    leftRoom = if (o.kind == OV_VIDEO) min(o.at, o.inS) else o.at, rightRoom = if (o.kind == OV_VIDEO) o.srcLen - o.inS - o.length else 3600.0,
+                    thumb = if (o.kind == OV_PICTURE) images[o.src] else if (o.kind == OV_VIDEO) thumbs[o.src] else null,
+                    strip = if (o.kind == OV_VIDEO) strips[o.src] else null, srcFrom = o.inS,
+                    marks = if (o.animated) o.keys.map { it.t }.filter { it >= 0 && it <= o.length } else emptyList(),
                 )
-            }, magnetic = true, onAdd = { addAt = it }, head = coverImg, onHead = { coverOpen = true }) + (0 until aLanes).map { i ->
-                TLane(KIND_AUDIO, tr("เสียง ${i + 1}", "Sound ${i + 1}"), 48.dp, doc.audio.filter { it.lane == i }.map { it.toItem(Palette.audio, peaks[it.src]) })
-            }
-            Box {
-                Timeline(
-                    lanes = lanes, playhead = playhead, selected = sel, probe = probe,
-                    modifier = Modifier.fillMaxWidth().height(250.dp).onGloballyPositioned { timelineBox = it.boundsInRoot() },
-                    onSeek = ::seek,
-                    onSelect = ::pick,
-                    onMove = { id, start, lane, done ->
-                        val b = history.committed
-                        val o = b.overlays.firstOrNull { it.id == id }
-                        if (b.subs.any { it.id == id }) {
-                            live(b.copy(subs = b.subs.map { s -> if (s.id == id) s.copy(at = start) else s }), done)
-                        } else if (o != null) {
-                            val dt = start - o.at
-                            live(b.copy(overlays = b.overlays.map { m ->
-                                if (m.id == id) m.copy(at = start, lane = (oLanes - 1 - (lane - subRows)).coerceAtLeast(0))
-                                else if (o.gid.isNotEmpty() && m.gid == o.gid) m.copy(at = max(0.0, m.at + dt))
-                                else m
-                            }), done)
-                        } else {
-                            live(b.copy(audio = b.audio.update(id) { it.copy(at = start, lane = (lane - subRows - oLanes - 1).coerceAtLeast(0)) }), done)
-                        }
-                    },
-                    onReorder = { id, index ->
-                        val b = history.current
-                        val c = b.clips.first { it.id == id }
-                        commit(b.copy(clips = b.clips.filter { it.id != id }.toMutableList().apply { add(index.coerceIn(0, size), c) }))
-                    },
-                    onTrim = ::trim,
-                )
-                addAt?.let { at ->
-                    Box(Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.size(1.dp)) {
-                        DropdownMenu(true, onDismissRequest = { addAt = null }, containerColor = Palette.raised) {
-                            DropdownMenuItem(
-                                text = { Text(txt.getValue("video")) },
-                                leadingIcon = { Icon(Icons.Outlined.VideoLibrary, null, Modifier.size(18.dp)) },
-                                onClick = { addAt = null; addVideos() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(tr("เพิ่มรูปภาพ (เป็นสไลด์)", "Add pictures (as slides)")) },
-                                leadingIcon = { Icon(Icons.Outlined.Image, null, Modifier.size(18.dp)) },
-                                onClick = { addAt = null; addPictures(true) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(txt.getValue("blank")) },
-                                leadingIcon = { Icon(Icons.Outlined.CropPortrait, null, Modifier.size(18.dp)) },
-                                onClick = { addAt = null; addColorSlide() },
-                            )
-                        }
+            })
+        } + TLane(KIND_MAIN, tr("ปก", "Cover"), 60.dp, doc.clips.mapIndexed { i, c ->
+            TItem(
+                c.id, starts[i], c.length, if (c.kind == CLIP_COLOR) Color(c.color.toInt()) else Palette.video, c.name,
+                leftRoom = if (c.kind == CLIP_VIDEO) c.roomBefore() else 0.0,
+                rightRoom = if (c.kind == CLIP_VIDEO) c.roomAfter() else 3600.0,
+                thumb = if (c.kind == CLIP_VIDEO) thumbs[c.src] else if (c.kind == CLIP_IMAGE) images[c.src] else null, muted = c.muted && c.hasAudio,
+                strip = if (c.kind == CLIP_VIDEO) strips[c.src] else null, srcFrom = c.inS, speed = c.speed, srcOf = if (c.curved) { t -> c.srcAt(t) } else null,
+            )
+        }, magnetic = true, onAdd = { addAt = it }, head = coverImg, onHead = { coverOpen = true }) + (0 until aLanes).map { i ->
+            TLane(KIND_AUDIO, tr("เสียง ${i + 1}", "Sound ${i + 1}"), 48.dp, doc.audio.filter { it.lane == i }.map { it.toItem(Palette.audio, peaks[it.src]) })
+        }
+        Box(modifier) {
+            Timeline(
+                lanes = lanes, playhead = playhead, selected = sel, probe = probe,
+                modifier = Modifier.fillMaxSize().onGloballyPositioned { timelineBox = it.boundsInRoot() },
+                onSeek = ::seek,
+                onSelect = ::pick,
+                onMove = { id, start, lane, done ->
+                    val b = history.committed
+                    val o = b.overlays.firstOrNull { it.id == id }
+                    if (b.subs.any { it.id == id }) {
+                        live(b.copy(subs = b.subs.map { s -> if (s.id == id) s.copy(at = start) else s }), done)
+                    } else if (o != null) {
+                        val dt = start - o.at
+                        live(b.copy(overlays = b.overlays.map { m ->
+                            if (m.id == id) m.copy(at = start, lane = (oLanes - 1 - (lane - subRows)).coerceAtLeast(0))
+                            else if (o.gid.isNotEmpty() && m.gid == o.gid) m.copy(at = max(0.0, m.at + dt))
+                            else m
+                        }), done)
+                    } else {
+                        live(b.copy(audio = b.audio.update(id) { it.copy(at = start, lane = (lane - subRows - oLanes - 1).coerceAtLeast(0)) }), done)
                     }
+                },
+                onReorder = { id, index ->
+                    val b = history.current
+                    val c = b.clips.first { it.id == id }
+                    commit(b.copy(clips = b.clips.filter { it.id != id }.toMutableList().apply { add(index.coerceIn(0, size), c) }))
+                },
+                onTrim = ::trim,
+            )
+            addAt?.let { at ->
+                Box(Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.size(1.dp)) {
+                    DropdownMenu(true, onDismissRequest = { addAt = null }, containerColor = Palette.raised) {
+                        DropdownMenuItem(
+                            text = { Text(txt.getValue("video")) },
+                            leadingIcon = { Icon(Icons.Outlined.VideoLibrary, null, Modifier.size(18.dp)) },
+                            onClick = { addAt = null; addVideos() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(tr("เพิ่มรูปภาพ (เป็นสไลด์)", "Add pictures (as slides)")) },
+                            leadingIcon = { Icon(Icons.Outlined.Image, null, Modifier.size(18.dp)) },
+                            onClick = { addAt = null; addPictures(true) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(txt.getValue("blank")) },
+                            leadingIcon = { Icon(Icons.Outlined.CropPortrait, null, Modifier.size(18.dp)) },
+                            onClick = { addAt = null; addColorSlide() },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Palette.ground).focusRequester(focus).focusable()
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) false
+                else if (e.key == KeyCode.Escape && full) { leaveFull(); true }
+                else if (e.isCtrlPressed && e.key == KeyCode.Z && !e.isShiftPressed) { undo(); true }
+                else if (e.isCtrlPressed && (e.key == KeyCode.Y || (e.key == KeyCode.Z && e.isShiftPressed))) { redo(); true }
+                else if (e.key == KeyCode.Spacebar) { toggle(); true }
+                else if (e.key == KeyCode.S && !e.isCtrlPressed) { split(); true }
+                else if (e.key == KeyCode.Delete) { delete(); true }
+                else false
+            },
+    ) {
+        // a phone: the preview on top, the timeline below it, and the panels slide up from a bar at the bottom
+        val narrow = compact
+        SystemBack(narrow && sheet != SHEET_NONE) { sheet = SHEET_NONE }
+        Column(Modifier.fillMaxSize()) {
+            BackBar(meta.name, onBack, dot = typeColor(meta.type), onTitle = { renaming = true }) {
+                ToolButton(Icons.AutoMirrored.Outlined.Undo, tr("ย้อนกลับ (Ctrl+Z)", "Undo (Ctrl+Z)"), ::undo, enabled = history.canUndo)
+                ToolButton(Icons.AutoMirrored.Outlined.Redo, tr("ทำซ้ำ (Ctrl+Y)", "Redo (Ctrl+Y)"), ::redo, enabled = history.canRedo)
+                Gap(12)
+                Button(onClick = { playback.stop(); exportOpen = true }, enabled = total > 0) { Text(tr("ส่งออก", "Export")) }
+                Gap(8)
+            }
+            if (error.isNotEmpty()) ErrorStrip(error) { error = "" }
+            if (narrow) {
+                preview(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { previewBox = it.boundsInRoot() })
+                Row(Modifier.fillMaxWidth().background(Palette.panel), horizontalArrangement = Arrangement.Center) { playControls() }
+            }
+            else Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (!shelfOpen) {
+                    // folded: a rail of tabs; any of them opens the panel again
+                    Column(Modifier.width(64.dp).fillMaxHeight().background(Palette.panel).padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        ToolButton(Icons.Outlined.ChevronRight, tr("กางแผง", "Open panel"), { shelfOpen = true })
+                        for ((icon, label, id) in tabs) TabButton(icon, label, tab == id, Modifier.fillMaxWidth()) { tab = id; shelfOpen = true }
+                    }
+                } else Column(Modifier.width(300.dp).fillMaxHeight().background(Palette.panel)) {
+                    Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        for ((icon, label, id) in tabs) TabButton(icon, label, tab == id, Modifier.weight(1f)) { tab = id }
+                        ToolButton(Icons.Outlined.ChevronLeft, tr("พับเก็บแผง", "Fold panel"), { shelfOpen = false })
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+                    shelfBody()
+                }
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                preview(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { previewBox = it.boundsInRoot() })
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                // right: the selected thing
+                Column(Modifier.width(300.dp).fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
+                    inspector()
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+            if (narrow && sheet != SHEET_NONE) {
+                // the slid-up panel takes the timeline's place, between the preview and the bar of tabs
+                Column(Modifier.weight(1.25f).fillMaxWidth().background(Palette.panel)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (sheet == SHEET_EDIT) tr("ปรับแต่ง", "Adjust") else tabs.first { it.third == tab }.second, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        ToolButton(Icons.Outlined.Close, tr("ปิด", "Close"), { sheet = SHEET_NONE })
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+                    if (sheet == SHEET_ADD) shelfBody() else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { inspector() }
+                }
+            } else {
+                // tool bar above the timeline
+                toolBar(narrow)
+                timeline(if (narrow) Modifier.fillMaxWidth().weight(1.25f) else Modifier.fillMaxWidth().height(250.dp))
+            }
+            if (narrow) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+                // a tab that is open closes again when tapped
+                Row(Modifier.fillMaxWidth().background(Palette.panel).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((icon, label, id) in tabs) {
+                        val on = sheet == SHEET_ADD && tab == id
+                        TabButton(icon, label, on, Modifier.weight(1f)) { tab = id; sheet = if (on) SHEET_NONE else SHEET_ADD }
+                    }
+                    TabButton(Icons.Outlined.Tune, tr("ปรับแต่ง", "Adjust"), sheet == SHEET_EDIT, Modifier.weight(1f)) { sheet = if (sheet == SHEET_EDIT) SHEET_NONE else SHEET_EDIT }
                 }
             }
         }

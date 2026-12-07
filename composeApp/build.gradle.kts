@@ -56,9 +56,11 @@ android {
         applicationId = "app.tadtor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 216
-        versionName = "0.2.16"
+        versionCode = 217
+        versionName = "0.2.17"
     }
+    // ffmpeg is run as a program from the native library folder, so the libraries must be unpacked there on install
+    packaging { jniLibs { useLegacyPackaging = true } }
 }
 
 compose.desktop {
@@ -69,7 +71,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Tadtor"
-            packageVersion = "0.2.16"
+            packageVersion = "0.2.17"
             modules("java.instrument", "jdk.unsupported", "jdk.httpserver")
             windows {
                 menu = true

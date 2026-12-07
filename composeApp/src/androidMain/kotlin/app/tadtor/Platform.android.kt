@@ -154,3 +154,6 @@ actual fun isFullScreen() = false
 actual fun mcpEndpoint() = ""
 
 actual fun mcpBridge(): List<String>? = null
+
+@androidx.compose.runtime.Composable
+actual fun SystemBack(enabled: Boolean, onBack: () -> Unit) = androidx.activity.compose.BackHandler(enabled, onBack)

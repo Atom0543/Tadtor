@@ -2,6 +2,7 @@ package app.tadtor.video
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,7 +71,7 @@ fun CoverDialog(meta: ProjectMeta, doc: VideoDoc, images: Map<String, ImageBitma
     }
     val (cw, ch) = doc.canvas
     Dialog(onDismissRequest = onClose) {
-        Column(Modifier.width(600.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp)) {
+        Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp)) {
             Text(tr("ตั้งปกคลิป", "Set cover"), style = MaterialTheme.typography.titleLarge)
             Text(
                 tr("เลื่อนหาเฟรมที่จะใช้เป็นปก หรือเลือกรูปจากเครื่อง ปกจะอยู่ในหน้าแรกและในไฟล์วิดีโอที่ส่งออก", "Slide to the frame to use, or pick a picture. The cover shows on the home screen and in the exported video file."),

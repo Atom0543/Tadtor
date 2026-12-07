@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +73,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.tadtor.BackBar
+import app.tadtor.compact
 import app.tadtor.Palette
 import app.tadtor.httpGet
 import app.tadtor.imageSize
@@ -148,9 +151,14 @@ fun CoverTool(onBack: () -> Unit) {
         if (songs.isEmpty()) {
             EmptyPick(unreadable, ::addFiles)
         } else {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+            val small = compact
             Row(Modifier.fillMaxSize()) {
-                SongList(songs, index) { index = it }
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                // a phone has no room for the list: the songs come one at a time, and the header counts them
+                if (!small) {
+                    SongList(songs, index) { index = it }
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                }
                 val song = songs.getOrNull(index)
                 if (song == null) {
                     AllDone(songs, onMore = ::addFiles)
@@ -165,6 +173,7 @@ fun CoverTool(onBack: () -> Unit) {
                     )
                 }
             }
+            }
         }
     }
 }
@@ -172,7 +181,7 @@ fun CoverTool(onBack: () -> Unit) {
 @Composable
 private fun EmptyPick(unreadable: Int, onPick: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(420.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(max = 420.dp).padding(horizontal = 24.dp)) {
             Box(Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)).background(Palette.accent.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.LibraryMusic, null, Modifier.size(30.dp), tint = Palette.accent)
             }
@@ -271,19 +280,34 @@ internal fun SongEditor(song: Song, position: Int, total: Int, onKeep: () -> Uni
     val errFormat = tr("ไฟล์นี้มีโครงสร้างที่แอปไม่กล้าแก้ เพื่อไม่ให้ไฟล์เสียจึงไม่ได้ฝังปก", "This file's layout is not safe to edit, so no cover was written.")
     val errImage = tr("เปิดรูปนี้ไม่ได้", "Could not open that image")
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 22.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val small = compact
+    Column(Modifier.fillMaxSize().padding(horizontal = if (small) 16.dp else 28.dp, vertical = if (small) 14.dp else 22.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 if (total > 1) Text(tr("เพลงที่ $position จาก $total", "Song $position of $total"), style = MaterialTheme.typography.labelMedium, color = Palette.accent)
-                Text(song.title, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.title, style = if (small) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(song.artist.ifBlank { tr("ไม่ทราบศิลปิน", "Unknown artist") } + " · " + song.name, style = MaterialTheme.typography.bodyMedium, color = Palette.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Spacer(Modifier.height(20.dp))
-        Row(Modifier.fillMaxSize()) {
-            Column(Modifier.width(320.dp)) {
+        Spacer(Modifier.height(if (small) 14.dp else 20.dp))
+        // the current cover or the one being cropped
+        val coverSide = @Composable { m: Modifier ->
+            Column(m) {
                 val pick = candidate
-                if (pick == null) {
+                if (pick == null && small) Row(verticalAlignment = Alignment.CenterVertically) {
+                    // a phone: the current cover small, its buttons beside it, so the search results get the room
+                    CoverThumb(song.cover, Modifier.size(112.dp).clip(RoundedCornerShape(10.dp)), iconSize = 36.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(if (song.cover != null) tr("ปกตอนนี้", "Current cover") else tr("เพลงนี้ยังไม่มีปก", "This song has no cover yet"), style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(6.dp))
+                        if (song.cover != null) {
+                            OutlinedButton(onClick = onKeep) { Text(tr("ใช้ปกเดิม", "Keep this cover")) }
+                            TextButton(onClick = { candidate = song.cover }) { Text(tr("ครอปปกเดิม", "Crop it")) }
+                        } else TextButton(onClick = onKeep) { Text(tr("ข้ามเพลงนี้", "Skip this song")) }
+                    }
+                } else if (pick == null) {
                     Text(tr("ปกตอนนี้", "Current cover"), style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(10.dp))
                     CoverThumb(song.cover, Modifier.size(320.dp).clip(RoundedCornerShape(10.dp)), iconSize = 56.dp)
@@ -330,7 +354,8 @@ internal fun SongEditor(song: Song, position: Int, total: Int, onKeep: () -> Uni
                     Text(it, color = Palette.danger, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Spacer(Modifier.width(28.dp))
+        }
+        val results = @Composable {
             Results(
                 song = song,
                 loading = loading,
@@ -352,6 +377,19 @@ internal fun SongEditor(song: Song, position: Int, total: Int, onKeep: () -> Uni
                 },
             )
         }
+        if (small) Column(Modifier.fillMaxSize()) {
+            coverSide(Modifier.fillMaxWidth())
+            // while cropping, the cropper has the screen to itself
+            if (candidate == null) {
+                Spacer(Modifier.height(16.dp))
+                results()
+            }
+        } else Row(Modifier.fillMaxSize()) {
+            coverSide(Modifier.width(320.dp))
+            Spacer(Modifier.width(28.dp))
+            results()
+        }
+    }
     }
 }
 
@@ -471,7 +509,7 @@ private fun Cropper(image: ByteArray, saving: Boolean, onCancel: () -> Unit, onC
     Text(tr("ปกใหม่ ตรวจดูก่อนยืนยัน", "New cover: check it, then confirm"), style = MaterialTheme.typography.titleSmall)
     Spacer(Modifier.height(10.dp))
     Canvas(
-        Modifier.size(320.dp).clip(RoundedCornerShape(10.dp)).background(Palette.raised)
+        Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Palette.raised)
             .pointerInput(image) { detectDragGestures { change, drag -> change.consume(); offset = clamp(offset + drag, zoom) } },
     ) {
         viewport = size.width

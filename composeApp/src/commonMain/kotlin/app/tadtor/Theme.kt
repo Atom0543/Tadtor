@@ -47,7 +47,11 @@ val LocalLang = compositionLocalOf { LANG_TH }
 
 /** Inline bilingual text: tr("ตัด", "Cut"). Keeps each label next to the place it is used. */
 @Composable
-fun tr(th: String, en: String): String = if (LocalLang.current == LANG_EN) en else th
+fun tr(th: String, en: String): String {
+    val s = if (LocalLang.current == LANG_EN) en else th
+    // a phone is tapped, not clicked
+    return if (ON_ANDROID) s.replace("คลิก", "แตะ").replace("Click", "Tap").replace("click", "tap") else s
+}
 
 private val scheme: ColorScheme = darkColorScheme(
     primary = Palette.accent,

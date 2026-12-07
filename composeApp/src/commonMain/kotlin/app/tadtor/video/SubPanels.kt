@@ -1,6 +1,7 @@
 package app.tadtor.video
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -128,7 +129,7 @@ fun AutoSubDialog(settings: Settings, job: SubJob, hasSubs: Boolean, onSettings:
     val scope = rememberCoroutineScope()
     fun set(n: Settings) { s = n; onSettings(n) }
     Dialog(onDismissRequest = { if (!job.busy && download < 0) onClose() }) {
-        Column(Modifier.width(520.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(tr("ซับไตเติลอัตโนมัติ", "Automatic subtitles"), style = MaterialTheme.typography.titleLarge)
             Text(tr("ถอดเสียงพูดในวิดีโอเป็นข้อความ แล้ววางเป็นซับตามเวลาให้ แก้คำผิดได้ทีหลังที่แถวซับ", "Turns the speech into text and places it as timed subtitles. Fix any words afterwards on the subtitle row."), style = MaterialTheme.typography.bodyMedium, color = Palette.textDim)
             ChoiceRow(tr("ถอดเสียงด้วย", "Listen with"), listOf(tr("เครื่องนี้ (ฟรี)", "This computer (free)"), tr("OpenAI (ต้องมีคีย์)", "OpenAI (needs a key)")), s.sttEngine) { set(s.copy(sttEngine = it)) }

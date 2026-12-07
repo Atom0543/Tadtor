@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -72,28 +73,52 @@ fun HomeScreen(
     var covering by remember { mutableStateOf<ProjectMeta?>(null) }
     var deleting by remember { mutableStateOf<ProjectMeta?>(null) }
 
-    Row(Modifier.fillMaxSize().background(Palette.ground)) {
-        Sidebar(onCreate, onCoverTool, onSettings)
-        Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
-        // nothing yet: big buttons in the middle to start
-        if (projects.isEmpty()) Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { EmptyProjects(onCreate) }
-        else LazyVerticalGrid(
-            columns = GridCells.Adaptive(230.dp),
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-            contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 28.dp, bottom = 40.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(tr("โปรเจกต์ของคุณ", "Your projects"), style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.width(10.dp))
-                    Text("${projects.size}", style = MaterialTheme.typography.bodyMedium, color = Palette.textFaint, modifier = Modifier.padding(bottom = 4.dp))
-                }
+    @Composable
+    fun grid(modifier: Modifier, side: Int) = LazyVerticalGrid(
+        columns = GridCells.Adaptive(if (side < 32) 150.dp else 230.dp),
+        modifier = modifier,
+        contentPadding = PaddingValues(start = side.dp, end = side.dp, top = 28.dp, bottom = 40.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(tr("โปรเจกต์ของคุณ", "Your projects"), style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.width(10.dp))
+                Text("${projects.size}", style = MaterialTheme.typography.bodyMedium, color = Palette.textFaint, modifier = Modifier.padding(bottom = 4.dp))
             }
-            items(projects, key = { it.id }) { p ->
-                ProjectCard(p, onOpen = { onOpen(p) }, onRename = { renaming = p }, onDelete = { deleting = p }, onCover = if (p.type == TYPE_VIDEO) ({ covering = p }) else null)
+        }
+        items(projects, key = { it.id }) { p ->
+            ProjectCard(p, onOpen = { onOpen(p) }, onRename = { renaming = p }, onDelete = { deleting = p }, onCover = if (p.type == TYPE_VIDEO) ({ covering = p }) else null)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Palette.ground)) {
+        if (compact) Column(Modifier.fillMaxSize()) {
+            // a phone: no sidebar; the logo and tools on top, the new-project tiles under them
+            Row(Modifier.fillMaxWidth().background(Palette.panel).padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                TadtorMark(Modifier.size(30.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Tadtor", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = onCoverTool) { Icon(Icons.Outlined.Album, tr("ใส่ปกเพลง", "Song covers"), tint = Palette.textDim) }
+                IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, tr("ตั้งค่า", "Settings"), tint = Palette.textDim) }
             }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SmallCreate(TYPE_VIDEO, tr("วิดีโอ", "Video"), Modifier.weight(1f)) { onCreate(TYPE_VIDEO) }
+                SmallCreate(TYPE_AUDIO, tr("เสียง", "Audio"), Modifier.weight(1f)) { onCreate(TYPE_AUDIO) }
+                SmallCreate(TYPE_IMAGE, tr("รูปภาพ", "Image"), Modifier.weight(1f)) { onCreate(TYPE_IMAGE) }
+            }
+            if (projects.isEmpty()) Text(
+                tr("งานจะถูกบันทึกไว้ที่นี่ให้กลับมาแก้ต่อได้", "Your work is saved here so you can come back to it."),
+                style = MaterialTheme.typography.bodyMedium, color = Palette.textDim, modifier = Modifier.padding(24.dp),
+            )
+            else grid(Modifier.weight(1f).fillMaxWidth(), 16)
+        } else Row(Modifier.fillMaxSize()) {
+            Sidebar(onCreate, onCoverTool, onSettings)
+            Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+            // nothing yet: big buttons in the middle to start
+            if (projects.isEmpty()) Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { EmptyProjects(onCreate) }
+            else grid(Modifier.weight(1f).fillMaxHeight(), 32)
         }
     }
 
@@ -187,7 +212,7 @@ private fun ProjectCard(p: ProjectMeta, onOpen: () -> Unit, onRename: () -> Unit
         Modifier.clip(RoundedCornerShape(10.dp))
             .background(if (hovered) Palette.raised else Palette.panel)
             .hoverable(source)
-            .clickable(interactionSource = source, indication = null, onClick = onOpen),
+            .clickable(interactionSource = source, indication = if (ON_ANDROID) androidx.compose.material3.ripple() else null, onClick = onOpen),
     ) {
         val thumb = remember(p.id, p.modified) { Store.readThumbnail(p.id)?.toImageBitmap() }
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(c.copy(alpha = .08f))) {
@@ -208,8 +233,8 @@ private fun ProjectCard(p: ProjectMeta, onOpen: () -> Unit, onRename: () -> Unit
                 }
             }
             Box {
-                IconButton(onClick = { menu = true }, Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.MoreHoriz, tr("ตัวเลือก", "Options"), tint = if (hovered || menu) Palette.text else Palette.textFaint)
+                IconButton(onClick = { menu = true }, Modifier.size(if (ON_ANDROID) 44.dp else 32.dp)) {
+                    Icon(Icons.Outlined.MoreHoriz, tr("ตัวเลือก", "Options"), tint = if (hovered || menu || ON_ANDROID) Palette.text else Palette.textFaint)
                 }
                 DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Palette.raised) {
                     if (onCover != null) {
@@ -312,3 +337,24 @@ private fun ago(millis: Long): String {
     else tr("${min / (60 * 24)} วันที่แล้ว", "${min / (60 * 24)} d ago")
 }
 
+
+/** A compact "new project" tile for a phone's home screen. */
+@Composable
+private fun SmallCreate(type: Int, title: String, modifier: Modifier, onClick: () -> Unit) {
+    val c = typeColor(type)
+    Column(
+        modifier.clip(RoundedCornerShape(14.dp)).background(Palette.panel).border(1.dp, Palette.line, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick).padding(vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(c.copy(alpha = .14f)), contentAlignment = Alignment.Center) {
+            TypeArt(type, Modifier.size(32.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Add, null, Modifier.size(16.dp), tint = c)
+            Spacer(Modifier.width(4.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall)
+        }
+    }
+}

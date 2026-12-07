@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,6 +69,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.tadtor.BackBar
+import app.tadtor.compact
+import app.tadtor.ON_ANDROID
 import app.tadtor.ChoiceRow
 import app.tadtor.ErrorStrip
 import app.tadtor.ExportDialog
@@ -261,8 +264,9 @@ fun AudioEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Uni
             Gap(8)
         }
         if (error.isNotEmpty()) ErrorStrip(error) { error = "" }
-        Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
+        // the sounds and their timeline
+        val work = @Composable { m: Modifier ->
+            Column(m) {
                 Transport(
                     playing = playback.playing, playhead = playhead, total = total,
                     onAdd = ::importSounds, onToStart = { seek(0.0) }, onPlay = ::toggle, onSplit = ::split, onDelete = ::delete,
@@ -287,8 +291,10 @@ fun AudioEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Uni
                     },
                 )
             }
-            Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
-            Column(Modifier.width(280.dp).fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
+        }
+        // the selected sound, or the file tags
+        val side = @Composable { m: Modifier ->
+            Column(m.background(Palette.panel).verticalScroll(rememberScrollState())) {
                 val clip = doc.clips.firstOrNull { it.id == selected }
                 if (clip != null) {
                     AudioClipPanel(clip, playhead - clip.at, { f -> preview(clip.id, f) }, { f -> change(clip.id, f) }, ::seek, ::delete)
@@ -301,13 +307,28 @@ fun AudioEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Uni
                     }
                     PanelDivider()
                     Text(
-                        tr(
+                        if (ON_ANDROID) tr(
+                            "แตะท่อนเสียงเพื่อปรับเสียงดังและเฟด ลากเพื่อย้าย ลากขอบเพื่อตัดหัวท้าย",
+                            "Tap a clip for volume and fades. Drag to move, drag its edges to trim.",
+                        ) else tr(
                             "คลิกท่อนเสียงเพื่อปรับเสียงดังและเฟด ลากเพื่อย้าย ลากขอบเพื่อตัดหัวท้าย กด S เพื่อตัดที่เส้นเวลา Space เล่น/หยุด",
                             "Click a clip for volume and fades. Drag to move, drag its edges to trim. S cuts at the playhead, Space plays/pauses.",
                         ),
                         style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(16.dp),
                     )
                 }
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (compact) Column(Modifier.fillMaxSize()) {
+                // a phone: the timeline on top, the settings under it
+                work(Modifier.weight(1f).fillMaxWidth())
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+                side(Modifier.weight(.8f).fillMaxWidth())
+            } else Row(Modifier.fillMaxSize()) {
+                work(Modifier.weight(1f).fillMaxHeight())
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                side(Modifier.width(280.dp).fillMaxHeight())
             }
         }
     }

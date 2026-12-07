@@ -156,6 +156,17 @@ class RenderVideo {
             scene.settle(20)
             scene.shot("video-subs")
         }
+        // a phone (360 dp wide) held upright: preview on top, timeline below, panels slid up from the bar at the bottom
+        ImageComposeScene(360, 740, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(meta, emptyList(), {}, {}) } }.use { scene ->
+            scene.settle(40)
+            scene.shot("video-phone")
+            scene.click(30f, 715f)
+            scene.settle(20)
+            scene.shot("video-phone-add")
+            scene.click(330f, 715f)
+            scene.settle(20)
+            scene.shot("video-phone-edit")
+        }
         val empty = app.tadtor.video.createVideoProject("ว่าง", app.tadtor.video.ASPECT_9_16)
         ImageComposeScene(1536, 800, Density(1f)) { TadtorTheme(LANG_TH) { VideoEditor(empty, emptyList(), {}, {}) } }.use { scene ->
             scene.settle()

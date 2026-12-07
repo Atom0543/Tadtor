@@ -3,7 +3,6 @@ package app.tadtor
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,17 +27,6 @@ object Droid {
 }
 
 class MainActivity : ComponentActivity() {
-    // The screens are laid out for a window of at least 960x640 (as on Windows): a phone draws everything, dialogs too,
-    // a little smaller so it fits sideways. 72 is room for the status and navigation bars.
-    override fun attachBaseContext(base: Context) {
-        val m = base.resources.displayMetrics
-        val long = maxOf(m.widthPixels, m.heightPixels)
-        val short = minOf(m.widthPixels, m.heightPixels) - 72 * m.density
-        val d = minOf(m.density, long / 960f, short / 640f)
-        val c = Configuration(base.resources.configuration).apply { densityDpi = (d * 160).toInt() }
-        super.attachBaseContext(base.createConfigurationContext(c))
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Droid.context = applicationContext

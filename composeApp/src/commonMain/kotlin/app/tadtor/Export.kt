@@ -3,6 +3,7 @@ package app.tadtor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,7 +67,7 @@ fun ChoiceRow(label: String, options: List<String>, selected: Int, onSelect: (In
 @Composable
 fun ExportDialog(title: String, job: ExportJob, onStart: () -> Unit, onClose: () -> Unit, options: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = { if (job.progress < 0f) onClose() }) {
-        Column(Modifier.width(460.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp)) {
+        Column(Modifier.widthIn(max = 460.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(18.dp))
             if (job.done.isNotEmpty()) {
@@ -103,13 +104,7 @@ fun ExportDialog(title: String, job: ExportJob, onStart: () -> Unit, onClose: ()
 @Composable
 fun FfmpegMissing(onSettings: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(520.dp)) {
-            if (ON_ANDROID) {
-                Text(tr("ยังตัดต่อวิดีโอและเสียงบน Android ไม่ได้", "Video and sound editing is not on Android yet"), style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(10.dp))
-                Text(tr("รุ่นนี้แต่งรูปได้ ส่วนวิดีโอกับเสียงจะมาในรุ่นถัดไป", "This version edits pictures; video and sound come in the next one."), style = MaterialTheme.typography.bodyMedium, color = Palette.textDim)
-                return@Column
-            }
+        Column(Modifier.widthIn(max = 520.dp).padding(24.dp)) {
             Text(tr("ต้องมี FFmpeg ก่อน", "FFmpeg is needed"), style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(10.dp))
             Text(
@@ -129,7 +124,7 @@ fun FfmpegMissing(onSettings: () -> Unit) {
 @Composable
 fun BusyDialog(text: String, progress: Float, onCancel: () -> Unit) {
     Dialog(onDismissRequest = {}) {
-        Column(Modifier.width(420.dp).clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp)) {
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.raised).padding(24.dp)) {
             Text(text, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(12.dp))
             if (progress < 0f) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Palette.accent, trackColor = Palette.line)

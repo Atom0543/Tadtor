@@ -38,6 +38,11 @@ import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.focus.onFocusChanged
 import app.tadtor.ON_ANDROID
 import app.tadtor.ALIGN_CENTER
@@ -151,6 +156,7 @@ fun ProjectPanel(doc: VideoDoc, background: Boolean, onDoc: (VideoDoc) -> Unit) 
 @Composable
 fun ClipPanel(
     clip: VClip,
+    sample: ImageBitmap?,
     onPreview: ((VClip) -> VClip) -> Unit,
     onChange: ((VClip) -> VClip) -> Unit,
     onDelete: () -> Unit,
@@ -195,6 +201,7 @@ fun ClipPanel(
             }
         }
     }
+    if (clip.kind != CLIP_COLOR) LookSection(clip.look, sample, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
     PanelDivider()
     DeleteButton(tr("ลบคลิปนี้", "Delete clip"), onDelete)
 }
@@ -773,5 +780,83 @@ fun TransitionPanel(clip: VClip, real: Double, onPreview: ((VClip) -> VClip) -> 
             ),
             style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
+    }
+}
+
+/**
+ * Light and colour of a picture or video: ready-made filters shown on [sample] (its picture, when there is one)
+ * with how strong, and the adjustments. [onPreview] while a slider moves, [onChange] once let go.
+ */
+@Composable
+fun LookSection(look: Look, sample: ImageBitmap?, onPreview: (Look) -> Unit, onChange: (Look) -> Unit) {
+    val names = filterNames()
+    PanelSection(tr("ฟิลเตอร์", "Filter")) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (row in (0 until FILTER_COUNT).chunked(4)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (k in row) {
+                    val on = k == look.filter
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) Palette.accent.copy(alpha = .14f) else Palette.raised)
+                            .border(1.5.dp, if (on) Palette.accent else Color.Transparent, RoundedCornerShape(8.dp))
+                            .clickable { onChange(look.copy(filter = k, strength = if (k == look.filter) look.strength else 1f)) }.padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Canvas(Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(5.dp)).background(Color.Black)) {
+                            val tile = Look(filter = k)
+                            if (sample != null) drawFitted(sample, size.width, size.height, tile)
+                            else {
+                                // no picture yet: a colourful card shows what the filter does
+                                drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(Offset.Zero, size), androidx.compose.ui.graphics.Paint().apply { colorFilter = tile.colorFilter() })
+                                cardA()
+                                drawContext.canvas.restore()
+                            }
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(names[k], style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Palette.accent else Palette.text)
+                    }
+                }
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        if (look.filter != FILTER_NONE) {
+            Spacer(Modifier.height(8.dp))
+            LookSlider(tr("ความแรง", "Strength"), look.strength, 0f, 1f, { v -> onPreview(look.copy(strength = v)) }, { v -> onChange(look.copy(strength = v)) })
+        }
+    }
+    PanelSection(tr("ปรับแสงและสี", "Light and colour")) {
+        val rows = listOf<Triple<String, Float, (Look, Float) -> Look>>(
+            Triple(tr("ความสว่าง", "Brightness"), look.brightness) { l, v -> l.copy(brightness = v) },
+            Triple(tr("แสง", "Exposure"), look.exposure) { l, v -> l.copy(exposure = v) },
+            Triple(tr("คอนทราสต์", "Contrast"), look.contrast) { l, v -> l.copy(contrast = v) },
+            Triple(tr("ความอิ่มสี", "Saturation"), look.saturation) { l, v -> l.copy(saturation = v) },
+            Triple(tr("อุณหภูมิสี", "Temperature"), look.temperature) { l, v -> l.copy(temperature = v) },
+            Triple(tr("โทนเขียว-ม่วง", "Tint"), look.tint) { l, v -> l.copy(tint = v) },
+            Triple(tr("เฉดสี", "Hue"), look.hue) { l, v -> l.copy(hue = v) },
+        )
+        for ((label, value, set) in rows) LookSlider(label, value, -1f, 0f, { v -> onPreview(set(look, v)) }, { v -> onChange(set(look, v)) })
+        LookSlider(tr("ซีดจาง", "Fade"), look.fade, 0f, 0f, { v -> onPreview(look.copy(fade = v)) }, { v -> onChange(look.copy(fade = v)) })
+        LookSlider(tr("ขอบมืด", "Vignette"), look.vignette, 0f, 0f, { v -> onPreview(look.copy(vignette = v)) }, { v -> onChange(look.copy(vignette = v)) })
+        if (!look.plain) TextButton(onClick = { onChange(PLAIN_LOOK) }) { Text(tr("กลับเป็นภาพเดิม", "Back to the original")) }
+    }
+}
+
+/** One adjustment from [min] (-1 or 0) to 1, shown as -100..100 or 0..100; a double tap on its name puts it back to [reset]. */
+@Composable
+private fun LookSlider(label: String, value: Float, min: Float, reset: Float, onPreview: (Float) -> Unit, onChange: (Float) -> Unit) {
+    var moving by remember { mutableStateOf<Float?>(null) }
+    val shown = moving ?: value
+    Row(Modifier.fillMaxWidth().height(34.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label, style = MaterialTheme.typography.labelMedium, color = Palette.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(82.dp).pointerInput(min) { detectTapGestures(onDoubleTap = { onChange(reset) }) },
+        )
+        Slider(
+            shown, { v -> moving = v; onPreview(v) },
+            Modifier.weight(1f),
+            valueRange = min..1f,
+            onValueChangeFinished = { moving?.let(onChange); moving = null },
+            colors = SliderDefaults.colors(thumbColor = Palette.accent, activeTrackColor = Palette.accent, inactiveTrackColor = Palette.line),
+        )
+        Text("${(shown * 100).roundToInt()}", style = MaterialTheme.typography.labelMedium, color = Palette.textFaint, modifier = Modifier.width(36.dp), textAlign = TextAlign.End)
     }
 }

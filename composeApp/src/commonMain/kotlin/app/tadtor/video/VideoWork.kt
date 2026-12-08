@@ -193,7 +193,8 @@ suspend fun exportVideo(
  * True when ffmpeg can put the whole video together itself ([layeredExport]): everything but cut-out clips and
  * floating videos, which need every frame drawn here.
  */
-fun VideoDoc.ffmpegCanDo() = clips.none { it.cutout.isNotEmpty() } && overlays.none { it.kind == OV_VIDEO }
+/** Whether ffmpeg alone can put the main row together; otherwise every frame is drawn here (slower), as with a changed light or colour. */
+fun VideoDoc.ffmpegCanDo() = clips.none { it.cutout.isNotEmpty() || !it.look.plain } && overlays.none { it.kind == OV_VIDEO }
 
 /**
  * The frames each main clip fills at [fps], first to last (exclusive): whole frames, so joins never drift against

@@ -142,7 +142,7 @@ fun DrawScope.drawMain(doc: VideoDoc, m: MainAt?, pa: ImageBitmap?, pb: ImageBit
     fun DrawScope.one(c: VClip?, pic: ImageBitmap?) {
         drawRect(Color(doc.background.toInt()), Offset.Zero, Size(w, h))
         if (c != null && c.kind == CLIP_COLOR) drawRect(Color(c.color.toInt()), Offset.Zero, Size(w, h))
-        pic?.let { drawFitted(it, w, h) }
+        pic?.let { drawFitted(it, w, h, c?.look ?: PLAIN_LOOK) }
     }
     val b = m?.b
     if (m == null || b == null) one(m?.a, pa) else drawTransition(b.trans, m.q, w, h, { one(m.a, pa) }, { one(b, pb) })

@@ -92,6 +92,8 @@ data class VClip(
     // how the clip before turns into this one ([TR_NONE]: a cut), and for how many seconds the two overlap
     val trans: Int = TR_NONE,
     val transDur: Double = .5,
+    // its light and colour
+    val look: Look = PLAIN_LOOK,
 ) {
     val length get() = timeAt(outS)
 }
@@ -191,6 +193,8 @@ data class Overlay(
     val srcLen: Double = 0.0,
     val hasAudio: Boolean = false,
     val keyed: Boolean = false,
+    // light and colour of a picture or video
+    val look: Look = PLAIN_LOOK,
     // a change made between keys, shown at its own moment but not kept until a key is added there
     @Transient val draft: Key? = null,
 ) {
@@ -372,15 +376,12 @@ fun Overlay.removeKey(t: Double): Overlay {
     else copy(keys = keys.filterIndexed { j, _ -> j != i })
 }
 
-/** Draws a picture inside [w]x[h], keeping its shape, centred. */
-fun DrawScope.drawFitted(img: ImageBitmap, w: Float, h: Float) {
+/** Draws a picture inside [w]x[h], keeping its shape, centred, with light and colour [look]. */
+fun DrawScope.drawFitted(img: ImageBitmap, w: Float, h: Float, look: Look = PLAIN_LOOK) {
     val s = min(w / img.width, h / img.height)
     val dw = img.width * s
     val dh = img.height * s
-    drawImage(
-        img, IntOffset.Zero, IntSize(img.width, img.height),
-        IntOffset(((w - dw) / 2).roundToInt(), ((h - dh) / 2).roundToInt()), IntSize(dw.roundToInt().coerceAtLeast(1), dh.roundToInt().coerceAtLeast(1)),
-    )
+    drawLooked(img, IntOffset(((w - dw) / 2).roundToInt(), ((h - dh) / 2).roundToInt()), IntSize(dw.roundToInt().coerceAtLeast(1), dh.roundToInt().coerceAtLeast(1)), 1f, look)
 }
 
 private fun backOut(p: Float): Float {
@@ -462,12 +463,7 @@ fun DrawScope.drawOverlays(doc: VideoDoc, t: Double, images: Map<String, ImageBi
             val left = k.x - k.w / 2
             val top = k.y - k.h / 2
             clipRect(left, top - 1f, left + k.w * reveal, top + k.h + 1f) {
-                drawImage(
-                    img, IntOffset.Zero, IntSize(img.width, img.height),
-                    IntOffset(left.roundToInt(), top.roundToInt()),
-                    IntSize(k.w.roundToInt().coerceAtLeast(1), k.h.roundToInt().coerceAtLeast(1)),
-                    alpha = alpha,
-                )
+                drawLooked(img, IntOffset(left.roundToInt(), top.roundToInt()), IntSize(k.w.roundToInt().coerceAtLeast(1), k.h.roundToInt().coerceAtLeast(1)), alpha, o.look)
             }
         }
     }

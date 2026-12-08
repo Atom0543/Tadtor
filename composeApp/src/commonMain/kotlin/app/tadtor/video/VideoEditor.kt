@@ -1089,6 +1089,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         } else if (selClip != null) {
             ClipPanel(
                 selClip,
+                if (selClip.kind == CLIP_VIDEO) thumbs[selClip.src] else images[selClip.src],
                 onPreview = { f -> history.preview(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
                 onChange = { f -> commit(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
                 onDelete = ::delete,
@@ -1115,6 +1116,12 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 } else if (over.kind == OV_STICKER) {
                     PanelSection(tr("สี", "Colour")) { ColorRow(over.tint, { setO(over.copy(tint = it)) }) }
                     MotionSection(over, setO)
+                } else if (over.kind == OV_PICTURE || over.kind == OV_VIDEO) {
+                    LookSection(
+                        over.look, if (over.kind == OV_VIDEO) thumbs[over.src] else images[over.src],
+                        { l -> history.preview(history.current.copy(overlays = history.current.overlays.update(over.id) { it.copy(look = l) })) },
+                        { l -> commit(history.current.copy(overlays = history.current.overlays.update(over.id) { it.copy(look = l) })) },
+                    )
                 }
             }
         } else if (sound != null) {

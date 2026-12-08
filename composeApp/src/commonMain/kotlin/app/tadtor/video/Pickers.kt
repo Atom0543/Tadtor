@@ -64,7 +64,7 @@ import kotlinx.coroutines.withContext
 
 /** A row of chips, one picked. */
 @Composable
-private fun Chips(names: List<String>, picked: Int, onPick: (Int) -> Unit) {
+internal fun Chips(names: List<String>, picked: Int, onPick: (Int) -> Unit) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         items(names.size) { i ->
             val on = i == picked

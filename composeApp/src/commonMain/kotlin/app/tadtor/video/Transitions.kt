@@ -138,12 +138,45 @@ fun DrawScope.drawTransition(type: Int, q: Float, w: Float, h: Float, a: DrawSco
  * The main row over a [w]x[h] area: the background, clip [MainAt.a] (its colour, or [pa] fitted in), and during
  * a transition clip [MainAt.b] showing [pb] coming in. Past the clips, the background alone.
  */
-fun DrawScope.drawMain(doc: VideoDoc, m: MainAt?, pa: ImageBitmap?, pb: ImageBitmap?, w: Float, h: Float) {
-    fun DrawScope.one(c: VClip?, pic: ImageBitmap?) {
+fun DrawScope.drawMain(doc: VideoDoc, m: MainAt?, pa: ImageBitmap?, pb: ImageBitmap?, w: Float, h: Float, t: Double) {
+    fun DrawScope.one(c: VClip?, start: Double, pic: ImageBitmap?) {
         drawRect(Color(doc.background.toInt()), Offset.Zero, Size(w, h))
-        if (c != null && c.kind == CLIP_COLOR) drawRect(Color(c.color.toInt()), Offset.Zero, Size(w, h))
-        pic?.let { drawFitted(it, w, h, c?.look ?: PLAIN_LOOK) }
+        if (c == null) return
+        fun DrawScope.picture(alpha: Float) {
+            if (c.kind == CLIP_COLOR) drawRect(Color(c.color.toInt()), Offset.Zero, Size(w, h), alpha = alpha)
+            pic?.let { drawFitted(it, w, h, c.look, alpha) }
+        }
+        if (!c.moves) { picture(1f); return }
+        val (cw, ch) = doc.canvas
+        val sc = w / cw
+        val local = t - start
+        val k = c.track(start, cw, ch).stateAt(local)
+        val bw = k.w * sc
+        val bh = k.h * sc
+        val (effect, p) = effectAt(c.animIn, c.animOut, c.animDur, local, c.length)
+        val fx = animFx(effect, p, bw, bh)
+        val mv = moveMotion(c.move, (local / c.length).toFloat().coerceIn(0f, 1f), w, h)
+        val pivot = Offset(k.x * sc, k.y * sc)
+        val alpha = k.opacity * fx.alpha
+        clipRect(0f, 0f, w, h) {
+            withTransform({
+                translate(fx.dx, fx.dy)
+                rotate(k.rotation, pivot)
+                if (fx.turn != 0f) rotate(fx.turn, if (fx.fromTop) Offset(pivot.x, pivot.y - bh / 2) else pivot)
+                scale((if (k.flipH) -1f else 1f) * fx.sx * k.w / cw, (if (k.flipV) -1f else 1f) * fx.sy * k.h / ch, pivot)
+                translate(pivot.x - w / 2, pivot.y - h / 2)
+            }) {
+                // the camera move and a wipe stay inside the clip's own box
+                clipRect(0f, 0f, w * fx.reveal, h) {
+                    withTransform({
+                        translate(mv.dx, mv.dy)
+                        if (mv.turn != 0f) rotate(mv.turn, Offset(w / 2, h / 2))
+                        scale(mv.sx, mv.sy, Offset(w / 2, h / 2))
+                    }) { picture(alpha) }
+                }
+            }
+        }
     }
     val b = m?.b
-    if (m == null || b == null) one(m?.a, pa) else drawTransition(b.trans, m.q, w, h, { one(m.a, pa) }, { one(b, pb) })
+    if (m == null || b == null) one(m?.a, m?.aStart ?: 0.0, pa) else drawTransition(b.trans, m.q, w, h, { one(m.a, m.aStart, pa) }, { one(b, m.bStart, pb) })
 }

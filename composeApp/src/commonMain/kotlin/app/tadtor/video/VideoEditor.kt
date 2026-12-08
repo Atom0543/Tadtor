@@ -632,7 +632,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         val b = history.committed
         if (b.clips.any { it.id == id }) {
             live(b.copy(clips = b.clips.updateClip(id) { c ->
-                if (c.kind == CLIP_VIDEO) c.trimmedBy(dl, dr) else c.copy(outS = max(.1, c.outS + dr - dl))
+                val n = if (c.kind == CLIP_VIDEO) c.trimmedBy(dl, dr) else c.copy(outS = max(.1, c.outS + dr - dl))
+                // keys count from the clip's start, so they move with a trimmed front and the animation stays put
+                if (c.keys.size > 1) n.copy(keys = c.keys.map { k -> k.copy(t = k.t - dl) }) else n
             }), done)
         } else if (b.subs.any { it.id == id }) {
             live(b.copy(subs = b.subs.map { s -> if (s.id == id) s.copy(at = max(0.0, s.at + dl), length = max(.1, s.length - dl + dr)) else s }), done)
@@ -657,7 +659,13 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         if (main != null && inMain && playhead - main.second > .05 && main.second + main.first.length - playhead > .05) {
             val (c, s) = main
             val (left, right) = if (c.kind == CLIP_VIDEO) c.cutAt(playhead - s, newId()) else c.copy(outS = playhead - s) to c.copy(id = newId(), outS = c.outS - (playhead - s))
-            commit(d.copy(clips = d.clips.flatMap { if (it.id == c.id) listOf(left, right.copy(trans = TR_NONE)) else listOf(it) }))
+            // keys and the camera move carry on in both halves: the right one starts where the cut is
+            val rt = playhead - s
+            val track = c.track(s, d.canvas.first, d.canvas.second)
+            val keyed = c.keys.isNotEmpty()
+            val l = if (keyed) left.copy(keys = c.keys.filter { it.t <= rt }.ifEmpty { listOf(track.stateAt(rt)) }) else left
+            val r = if (keyed) right.copy(keys = (listOf(track.stateAt(rt)) + c.keys.filter { it.t > rt }).map { it.copy(t = it.t - rt) }.let { if (it.size > 1 && c.keys.size == 1) it.take(1) else it }) else right
+            commit(d.copy(clips = d.clips.flatMap { if (it.id == c.id) listOf(l.copy(animOut = ANIM_NONE), r.copy(trans = TR_NONE, animIn = ANIM_NONE)) else listOf(it) }))
             sel = setOf(right.id)
             return
         }
@@ -964,12 +972,20 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     @Composable
     fun preview(modifier: Modifier) = VideoPreview(
         doc, playhead, if (under?.a?.kind == CLIP_IMAGE) images[under.a.src] else frame, if (under?.b?.kind == CLIP_IMAGE) images[under.b.src] else frameIn, if (vframes.isEmpty()) images else images + vframes, art, if (full) emptySet() else sel,
+        clip = if (full || selClip == null) null else doc.canvas.let { (cw, ch) -> selClip.track(doc.starts()[doc.clips.indexOf(selClip)], cw, ch) },
         zoom = viewZoom,
         pan = viewPan,
         modifier = modifier,
         onSelect = ::pick,
         onView = { z, p -> viewZoom = z; viewPan = p },
-        onPreview = { list -> history.preview(history.committed.copy(overlays = history.committed.overlays.map { o -> list.firstOrNull { it.id == o.id } ?: o })) },
+        onPreview = { list ->
+            // a dragged main clip comes back as an overlay with its id
+            val d = history.committed
+            history.preview(d.copy(
+                overlays = d.overlays.map { o -> list.firstOrNull { it.id == o.id } ?: o },
+                clips = d.clips.map { c -> list.firstOrNull { it.id == c.id }?.let { o -> d.canvas.let { (cw, ch) -> c.fromTrack(o, cw, ch) } } ?: c },
+            ))
+        },
         onCommit = { history.commitPreview(); save(history.current) },
     )
 
@@ -1087,11 +1103,15 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 onChange = { f -> commit(history.current.copy(clips = history.current.clips.updateClip(c.id, f))) },
             )
         } else if (selClip != null) {
+            val clipStart = doc.starts().getOrElse(doc.clips.indexOfFirst { it.id == selClip.id }) { 0.0 }
+            val (cw, ch) = doc.canvas
             ClipPanel(
                 selClip,
                 if (selClip.kind == CLIP_VIDEO) thumbs[selClip.src] else images[selClip.src],
+                clipStart, playhead - clipStart, cw, ch,
                 onPreview = { f -> history.preview(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
                 onChange = { f -> commit(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
+                onSeek = ::seek,
                 onDelete = ::delete,
             )
         } else if (over != null) {
@@ -1112,10 +1132,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                         onChange = { s -> commit(history.committed.copy(overlays = history.committed.overlays.update(over.id) { it.restyled(s, art) })) },
                         onAddFont = { addFont { name -> commit(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(spec.copy(font = name), art) })) } },
                     )
-                    EffectSection(over, setO)
                 } else if (over.kind == OV_STICKER) {
                     PanelSection(tr("สี", "Colour")) { ColorRow(over.tint, { setO(over.copy(tint = it)) }) }
-                    MotionSection(over, setO)
                 } else if (over.kind == OV_PICTURE || over.kind == OV_VIDEO) {
                     LookSection(
                         over.look, if (over.kind == OV_VIDEO) thumbs[over.src] else images[over.src],
@@ -1123,6 +1141,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                         { l -> commit(history.current.copy(overlays = history.current.overlays.update(over.id) { it.copy(look = l) })) },
                     )
                 }
+                // every kind comes in, goes out and repeats a motion the same way
+                EffectSection(over.animIn, over.animOut, over.animDur, over.kind == OV_TEXT) { i, o, d -> setO(over.copy(animIn = i, animOut = o, animDur = d)) }
+                MotionSection(over, setO)
             }
         } else if (sound != null) {
             AudioClipPanel(
@@ -1238,6 +1259,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 rightRoom = if (c.kind == CLIP_VIDEO) c.roomAfter() else 3600.0,
                 thumb = if (c.kind == CLIP_VIDEO) thumbs[c.src] else if (c.kind == CLIP_IMAGE) images[c.src] else null, muted = c.muted && c.hasAudio,
                 strip = if (c.kind == CLIP_VIDEO) strips[c.src] else null, srcFrom = c.inS, speed = c.speed, srcOf = if (c.curved) { t -> c.srcAt(t) } else null,
+                marks = if (c.keyed && c.keys.size > 1) c.keys.map { it.t }.filter { it >= 0 && it <= c.length } else emptyList(),
             )
         }, magnetic = true, onAdd = { addAt = it }, head = coverImg, onHead = { coverOpen = true },
             joins = (1 until doc.clips.size).map { j -> TJoin(JOIN + doc.clips[j].id, starts[j] + doc.overlap(j) / 2, doc.clips[j].trans != TR_NONE) }) + (0 until aLanes).map { i ->

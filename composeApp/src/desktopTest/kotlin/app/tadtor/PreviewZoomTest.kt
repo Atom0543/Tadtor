@@ -36,7 +36,7 @@ class PreviewZoomTest {
         ImageComposeScene(w.toInt(), h.toInt(), Density(1f)) {
             TadtorTheme(LANG_TH) {
                 VideoPreview(
-                    doc, 1.0, null, null, emptyMap(), OverlayArt(), emptySet(), zoom, pan, Modifier.fillMaxSize(),
+                    doc, 1.0, null, null, emptyMap(), OverlayArt(), emptySet(), null, zoom, pan, Modifier.fillMaxSize(),
                     onSelect = { _, _ -> }, onView = { z, p -> zoom = z; pan = p }, onPreview = {}, onCommit = {},
                 )
             }

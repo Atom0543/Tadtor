@@ -194,7 +194,7 @@ suspend fun exportVideo(
  * floating videos, which need every frame drawn here.
  */
 /** Whether ffmpeg alone can put the main row together; otherwise every frame is drawn here (slower), as with a changed light or colour. */
-fun VideoDoc.ffmpegCanDo() = clips.none { it.cutout.isNotEmpty() || !it.look.plain } && overlays.none { it.kind == OV_VIDEO }
+fun VideoDoc.ffmpegCanDo() = clips.none { it.cutout.isNotEmpty() || !it.look.plain || it.moves } && overlays.none { it.kind == OV_VIDEO }
 
 /**
  * The frames each main clip fills at [fps], first to last (exclusive): whole frames, so joins never drift against
@@ -391,7 +391,7 @@ private suspend fun drawFrames(
 /** One finished frame at [t]: the main row [m] showing [pa] (and [pb] coming in), then the overlays. Fills the whole draw area. */
 fun DrawScope.drawFrame(doc: VideoDoc, m: MainAt?, pa: ImageBitmap?, pb: ImageBitmap?, t: Double, pics: Map<String, ImageBitmap>, art: OverlayArt) {
     val (cw, ch) = doc.canvas
-    drawMain(doc, m, pa, pb, size.width, size.height)
+    drawMain(doc, m, pa, pb, size.width, size.height, t)
     withTransform({ scale(size.width / cw, size.height / ch, Offset.Zero) }) { drawOverlays(doc, t, pics, art) }
 }
 

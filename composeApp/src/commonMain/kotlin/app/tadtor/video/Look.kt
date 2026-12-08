@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import app.tadtor.tr
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -54,6 +55,8 @@ data class Look(
     val hue: Float = 0f,
     val fade: Float = 0f,
     val vignette: Float = 0f,
+    // while a rainbow plays: the colour (0..360 round the wheel) it is washed in, multiplied over it; -1 none
+    @Transient val wash: Float = -1f,
 ) {
     val plain get() = this == PLAIN_LOOK
 }
@@ -149,6 +152,9 @@ fun Look.colorFilter(): ColorFilter? {
     if (tint != 0f) m = tint(tint) * m
     if (hue != 0f) m = hue(hue) * m
     if (fade != 0f) m = fade(fade) * m
+    if (wash >= 0f) Color.hsv(wash % 360f, .65f, 1f).let { c ->
+        m = M(floatArrayOf(c.red, 0f, 0f, 0f, 0f, 0f, c.green, 0f, 0f, 0f, 0f, 0f, c.blue, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f)) * m
+    }
     return m.colorFilter()
 }
 

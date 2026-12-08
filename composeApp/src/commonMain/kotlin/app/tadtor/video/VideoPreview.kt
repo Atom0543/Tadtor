@@ -84,6 +84,7 @@ private fun zoomAbout(w: Float, h: Float, cw: Int, ch: Int, zoom: Float, pan: Of
  * changes are made at [t], so animated overlays get a key there. Grouped overlays move together.
  * The view is zoomed [zoom] times and moved [pan] off the middle, and [onView] asks for another: the wheel and two
  * fingers zoom, and a drag where there is no overlay moves it.
+ * [clip] is the selected main clip seen as an overlay: it is moved, sized and turned the same way, under every overlay.
  */
 @Composable
 fun VideoPreview(
@@ -94,6 +95,7 @@ fun VideoPreview(
     images: Map<String, ImageBitmap>,
     art: OverlayArt,
     selected: Set<String>,
+    clip: Overlay?,
     zoom: Float,
     pan: Offset,
     modifier: Modifier,
@@ -105,6 +107,7 @@ fun VideoPreview(
     val docNow by rememberUpdatedState(doc)
     val tNow by rememberUpdatedState(t)
     val selNow by rememberUpdatedState(selected)
+    val clipNow by rememberUpdatedState(clip)
     val zoomNow by rememberUpdatedState(zoom)
     val panNow by rememberUpdatedState(pan)
     BoxWithConstraints(modifier.background(Color(0xFF0C0D10)).clipToBounds()) {
@@ -150,7 +153,7 @@ fun VideoPreview(
                     val p0 = (down.position - origin) / scale
                     val d0 = docNow
                     val now = tNow
-                    val showing = d0.overlays.filter { now >= it.at && now < it.end }
+                    val showing = (listOfNotNull(clipNow?.copy(lane = Int.MIN_VALUE)) + d0.overlays).filter { now >= it.at && now < it.end }
                     val sel = showing.firstOrNull { it.id == selNow.singleOrNull() }
                     var mode = DRAG_NONE
                     var corner = Offset.Zero
@@ -234,17 +237,18 @@ fun VideoPreview(
             drawRect(Color.Black.copy(alpha = .35f), origin + Offset(0f, 6f), androidx.compose.ui.geometry.Size(sw, sh))
             clipRect(origin.x, origin.y, origin.x + sw, origin.y + sh) {
                 withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) {
-                    drawMain(doc, doc.mainAt(t), base, next, cw.toFloat(), ch.toFloat())
+                    drawMain(doc, doc.mainAt(t), base, next, cw.toFloat(), ch.toFloat(), t)
                     drawOverlays(doc, t, images, art)
                 }
             }
             if (BG_ID in selected) drawRect(Palette.accent, origin, androidx.compose.ui.geometry.Size(sw, sh), style = Stroke(2.dp.toPx()))
-            for (m in doc.overlays.filter { it.id in selected && t >= it.at && t < it.end }) {
+            val all = listOfNotNull(clip) + doc.overlays
+            for (m in all.filter { it.id in selected && t >= it.at && t < it.end }) {
                 val pts = corners(m.stateAt(t - m.at)).map { origin + it.first * scale }
                 val outline = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
                 drawPath(outline, Palette.accent, style = Stroke(1.5.dp.toPx()))
             }
-            val o = doc.overlays.firstOrNull { it.id == selected.singleOrNull() && t >= it.at && t < it.end }
+            val o = all.firstOrNull { it.id == selected.singleOrNull() && t >= it.at && t < it.end }
             if (o != null) {
                 val k = o.stateAt(t - o.at)
                 val pts = corners(k).map { origin + it.first * scale }

@@ -19,6 +19,7 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -94,9 +95,35 @@ data class VClip(
     val transDur: Double = .5,
     // its light and colour
     val look: Look = PLAIN_LOOK,
+    // where its picture sits in the frame, as an overlay's keys (seconds from the clip's start); none: filling the frame
+    val keys: List<Key> = emptyList(),
+    val keyed: Boolean = false,
+    @Transient val draft: Key? = null,
+    // entrance and exit effects, as an overlay's, and a ready-made camera move over the whole clip
+    val animIn: Int = ANIM_NONE,
+    val animOut: Int = ANIM_NONE,
+    val animDur: Float = .5f,
+    val move: Int = MOVE_NONE,
 ) {
     val length get() = timeAt(outS)
 }
+
+/** A main clip as an overlay starting at timeline second [start] in a [cw]x[ch] frame, so it moves, keys and eases as one does. */
+fun VClip.track(start: Double, cw: Int, ch: Int) = Overlay(
+    id, src, name, start, length, keys.ifEmpty { listOf(Key(0.0, cw / 2f, ch / 2f, cw.toFloat(), ch.toFloat())) },
+    keyed = keyed, draft = draft, animIn = animIn, animOut = animOut, animDur = animDur,
+)
+
+/** This clip placed and keyed as [o] says, in a [cw]x[ch] frame. A single key that fills the frame is no key at all. */
+fun VClip.fromTrack(o: Overlay, cw: Int, ch: Int): VClip {
+    val k = o.keys.singleOrNull()
+    val filling = !o.keyed && k != null && abs(k.x - cw / 2f) < .5f && abs(k.y - ch / 2f) < .5f && abs(k.w - cw) < .5f && abs(k.h - ch) < .5f &&
+        k.rotation == 0f && k.opacity == 1f && !k.flipH && !k.flipV
+    return copy(keys = if (filling) emptyList() else o.keys, keyed = o.keyed, draft = o.draft, animIn = o.animIn, animOut = o.animOut, animDur = o.animDur)
+}
+
+/** Whether it moves or sits anywhere but filling the frame: then ffmpeg cannot put it together alone. */
+val VClip.moves get() = keys.isNotEmpty() || animIn != ANIM_NONE || animOut != ANIM_NONE || move != MOVE_NONE
 
 const val EASE_LINEAR = 0
 const val EASE_IN = 1
@@ -144,6 +171,28 @@ const val ANIM_SLIDE = 2
 const val ANIM_POP = 3
 const val ANIM_WIPE = 4
 const val ANIM_TYPE = 5
+const val ANIM_ZOOM_IN = 6
+const val ANIM_ZOOM_OUT = 7
+const val ANIM_SPIN = 8
+const val ANIM_DROP = 9
+const val ANIM_LEFT = 10
+const val ANIM_RIGHT = 11
+const val ANIM_FLIP = 12
+const val ANIM_SWING = 13
+const val ANIM_ELASTIC = 14
+const val ANIM_COUNT = 15
+
+// a ready-made camera move over a whole main clip
+const val MOVE_NONE = 0
+const val MOVE_ZOOM_IN = 1
+const val MOVE_ZOOM_OUT = 2
+const val MOVE_PAN_LEFT = 3
+const val MOVE_PAN_RIGHT = 4
+const val MOVE_PAN_UP = 5
+const val MOVE_PAN_DOWN = 6
+const val MOVE_PUNCH = 7
+const val MOVE_SHAKE = 8
+const val MOVE_COUNT = 9
 
 // a motion that repeats all the time the overlay shows (ready-made, no keys needed)
 const val LOOP_NONE = 0
@@ -157,7 +206,13 @@ const val LOOP_SWING = 7
 const val LOOP_BLINK = 8
 const val LOOP_JELLY = 9
 const val LOOP_SWAY = 10
-const val LOOP_COUNT = 11
+const val LOOP_HEART = 11
+const val LOOP_ORBIT = 12
+const val LOOP_TADA = 13
+const val LOOP_FLIP = 14
+const val LOOP_FLASH = 15
+const val LOOP_RAINBOW = 16
+const val LOOP_COUNT = 17
 
 /**
  * Something over the video from timeline second [at] for [length] seconds, on row [lane] (higher rows on top):
@@ -269,7 +324,12 @@ data class VideoDoc(
         if (ow == nw && oh == nh) return next
         val sx = nw.toFloat() / ow
         val sy = nh.toFloat() / oh
-        return next.copy(overlays = overlays.map { o -> o.copy(keys = o.keys.map { k -> k.copy(x = k.x * sx, y = k.y * sy) }, draft = o.draft?.let { k -> k.copy(x = k.x * sx, y = k.y * sy) }) })
+        return next.copy(overlays = overlays.map { o -> o.copy(keys = o.keys.map { k -> k.copy(x = k.x * sx, y = k.y * sy) }, draft = o.draft?.let { k -> k.copy(x = k.x * sx, y = k.y * sy) }) }).let { d ->
+            // a moved main clip keeps its place and size relative to the frame
+            val zx = nw.toFloat() / ow
+            val zy = nh.toFloat() / oh
+            d.copy(clips = clips.map { c -> c.copy(keys = c.keys.map { k -> k.copy(x = k.x * zx, y = k.y * zy, w = k.w * zx, h = k.h * zy) }, draft = null) })
+        }
     }
     /**
      * Seconds main clip [i] overlaps the one before it: its transition's length, but never more than half of
@@ -377,11 +437,11 @@ fun Overlay.removeKey(t: Double): Overlay {
 }
 
 /** Draws a picture inside [w]x[h], keeping its shape, centred, with light and colour [look]. */
-fun DrawScope.drawFitted(img: ImageBitmap, w: Float, h: Float, look: Look = PLAIN_LOOK) {
+fun DrawScope.drawFitted(img: ImageBitmap, w: Float, h: Float, look: Look = PLAIN_LOOK, alpha: Float = 1f) {
     val s = min(w / img.width, h / img.height)
     val dw = img.width * s
     val dh = img.height * s
-    drawLooked(img, IntOffset(((w - dw) / 2).roundToInt(), ((h - dh) / 2).roundToInt()), IntSize(dw.roundToInt().coerceAtLeast(1), dh.roundToInt().coerceAtLeast(1)), 1f, look)
+    drawLooked(img, IntOffset(((w - dw) / 2).roundToInt(), ((h - dh) / 2).roundToInt()), IntSize(dw.roundToInt().coerceAtLeast(1), dh.roundToInt().coerceAtLeast(1)), alpha, look)
 }
 
 private fun backOut(p: Float): Float {
@@ -391,10 +451,14 @@ private fun backOut(p: Float): Float {
 }
 
 /**
- * How a loop motion moves an item: shift ([dx], [dy]), turn in degrees (about its top when [fromTop], else its middle),
- * stretch ([sx], [sy]) and see-through ([alpha]).
+ * How an effect or motion moves an item: shift ([dx], [dy]), turn in degrees (about its top when [fromTop], else its middle),
+ * stretch ([sx], [sy]), see-through ([alpha]), how much shows ([reveal]) and where a rainbow is round the colour wheel ([hue], 0..2).
  */
-class Motion(val dx: Float = 0f, val dy: Float = 0f, val turn: Float = 0f, val sx: Float = 1f, val sy: Float = 1f, val alpha: Float = 1f, val fromTop: Boolean = false)
+class Motion(
+    val dx: Float = 0f, val dy: Float = 0f, val turn: Float = 0f, val sx: Float = 1f, val sy: Float = 1f, val alpha: Float = 1f, val fromTop: Boolean = false,
+    // how much of it shows, from the left (0..1), and where a rainbow is round the colour wheel (0..2)
+    val reveal: Float = 1f, val hue: Float = 0f,
+)
 
 private val still = Motion()
 
@@ -416,7 +480,83 @@ fun loopMotion(loop: Int, s: Double, w: Float, h: Float): Motion {
     else if (loop == LOOP_BLINK) Motion(alpha = .3f + .35f * (1f + cos(2 * PI * s).toFloat()))
     else if (loop == LOOP_JELLY) Motion(sx = 1f + .1f * wave2, sy = 1f - .1f * wave2)
     else if (loop == LOOP_SWAY) Motion(dx = wave * w * .15f)
+    else if (loop == LOOP_HEART) {
+        // two quick beats, then a rest
+        val f = (s - floor(s)).toFloat()
+        val beat = max(0f, sin(f * 2 * PI.toFloat() * 3.3f)) * (if (f < .3f) 1f else if (f < .6f) .7f else 0f)
+        Motion(sx = 1f + .14f * beat, sy = 1f + .14f * beat)
+    } else if (loop == LOOP_ORBIT) Motion(dx = cos(2 * PI * s).toFloat() * w * .12f, dy = sin(2 * PI * s).toFloat() * h * .12f)
+    else if (loop == LOOP_TADA) {
+        // grows, shakes, settles; then waits
+        val f = (s - floor(s)).toFloat()
+        val on = f < .6f
+        val g = if (on) 1f + .1f * sin(f / .6f * PI.toFloat()) else 1f
+        Motion(sx = g, sy = g, turn = if (on) 8f * sin(f * 40f) * sin(f / .6f * PI.toFloat()) else 0f)
+    } else if (loop == LOOP_FLIP) Motion(sx = cos(2 * PI * s).toFloat())
+    else if (loop == LOOP_FLASH) Motion(alpha = if ((s * 2 - floor(s * 2)) < .5) 1f else .15f)
+    else if (loop == LOOP_RAINBOW) Motion(hue = ((s - floor(s)) * 2).toFloat())
     else still
+}
+
+private fun bounceOut(p: Float): Float {
+    val n = 7.5625f
+    val d = 2.75f
+    return if (p < 1 / d) n * p * p
+    else if (p < 2 / d) (p - 1.5f / d).let { n * it * it + .75f }
+    else if (p < 2.5f / d) (p - 2.25f / d).let { n * it * it + .9375f }
+    else (p - 2.625f / d).let { n * it * it + .984375f }
+}
+
+private fun elasticOut(p: Float): Float =
+    if (p <= 0f) 0f else if (p >= 1f) 1f else 2f.pow(-10f * p) * sin((p * 10f - .75f) * (2f * PI.toFloat() / 3f)) + 1f
+
+/**
+ * Entrance effect [effect] of a [w]x[h] item, [p] of the way in (0 hidden, 1 in place); an exit runs it backwards.
+ * The typewriter is done by the caller for texts, and is a wipe for anything else.
+ */
+fun animFx(effect: Int, p: Float, w: Float, h: Float): Motion {
+    val e = 1f - (1f - p) * (1f - p) * (1f - p)
+    return if (effect == ANIM_FADE) Motion(alpha = p)
+    else if (effect == ANIM_SLIDE) Motion(dy = (1f - e) * h * .8f, alpha = p)
+    else if (effect == ANIM_POP) (.3f + .7f * backOut(p)).let { Motion(sx = it, sy = it, alpha = min(1f, p * 3f)) }
+    else if (effect == ANIM_WIPE || effect == ANIM_TYPE) Motion(reveal = e)
+    else if (effect == ANIM_ZOOM_IN) (.1f + .9f * e).let { Motion(sx = it, sy = it, alpha = p) }
+    else if (effect == ANIM_ZOOM_OUT) (1f + 1.5f * (1f - e)).let { Motion(sx = it, sy = it, alpha = p) }
+    else if (effect == ANIM_SPIN) (.2f + .8f * e).let { Motion(turn = -(1f - e) * 360f, sx = it, sy = it, alpha = p) }
+    else if (effect == ANIM_DROP) Motion(dy = -(1f - bounceOut(p)) * h * 1.2f, alpha = min(1f, p * 4f))
+    else if (effect == ANIM_LEFT) Motion(dx = -(1f - e) * w * .8f, alpha = p)
+    else if (effect == ANIM_RIGHT) Motion(dx = (1f - e) * w * .8f, alpha = p)
+    else if (effect == ANIM_FLIP) Motion(sx = e, alpha = min(1f, p * 2f))
+    else if (effect == ANIM_SWING) Motion(turn = -70f * (1f - backOut(p)), fromTop = true, alpha = min(1f, p * 2f))
+    else if (effect == ANIM_ELASTIC) elasticOut(p).let { Motion(sx = it, sy = it) }
+    else still
+}
+
+/** Ready-made camera move [move] over a [w]x[h] picture, [u] of the way through its clip (0..1). */
+fun moveMotion(move: Int, u: Float, w: Float, h: Float): Motion {
+    val big = 1.15f
+    return if (move == MOVE_ZOOM_IN) (1f + .15f * u).let { Motion(sx = it, sy = it) }
+    else if (move == MOVE_ZOOM_OUT) (big - .15f * u).let { Motion(sx = it, sy = it) }
+    else if (move == MOVE_PAN_LEFT) Motion(dx = (.06f - .12f * u) * w, sx = big, sy = big)
+    else if (move == MOVE_PAN_RIGHT) Motion(dx = (-.06f + .12f * u) * w, sx = big, sy = big)
+    else if (move == MOVE_PAN_UP) Motion(dy = (.06f - .12f * u) * h, sx = big, sy = big)
+    else if (move == MOVE_PAN_DOWN) Motion(dy = (-.06f + .12f * u) * h, sx = big, sy = big)
+    else if (move == MOVE_PUNCH) {
+        // a quick push in at the start, then held
+        val f = (u / .12f).coerceIn(0f, 1f)
+        (1f + .2f * f * f * (3f - 2f * f)).let { Motion(sx = it, sy = it) }
+    } else if (move == MOVE_SHAKE) {
+        val s = u * 40f
+        Motion(dx = sin(s * 7.1f) * w * .015f, dy = cos(s * 5.3f) * h * .015f, turn = sin(s * 3.7f) * .8f, sx = 1.08f, sy = 1.08f)
+    } else still
+}
+
+/** The entrance or exit effect playing at [local] seconds into an item [length] long, and how far along it is. */
+fun effectAt(animIn: Int, animOut: Int, animDur: Float, local: Double, length: Double): Pair<Int, Float> {
+    val dur = min(animDur.toDouble(), length / 2)
+    return if (animIn != ANIM_NONE && local < dur) animIn to (local / dur).toFloat().coerceIn(0f, 1f)
+    else if (animOut != ANIM_NONE && length - local < dur) animOut to ((length - local) / dur).toFloat().coerceIn(0f, 1f)
+    else ANIM_NONE to 1f
 }
 
 /** Where a video overlay's current frame sits in the picture map. */
@@ -433,37 +573,28 @@ fun Overlay.art(images: Map<String, ImageBitmap>, art: OverlayArt, chars: Int = 
 fun DrawScope.drawOverlays(doc: VideoDoc, t: Double, images: Map<String, ImageBitmap>, art: OverlayArt) {
     for (o in doc.overlays.filter { t >= it.at && t < it.end }.sortedBy { it.lane }) {
         val local = t - o.at
-        val dur = min(o.animDur.toDouble(), o.length / 2)
-        var effect = ANIM_NONE
-        var p = 1f
-        if (o.animIn != ANIM_NONE && local < dur) { effect = o.animIn; p = (local / dur).toFloat() }
-        else if (o.animOut != ANIM_NONE && o.end - t < dur) { effect = o.animOut; p = ((o.end - t) / dur).toFloat() }
-        p = p.coerceIn(0f, 1f)
+        val (effect, p) = effectAt(o.animIn, o.animOut, o.animDur, local, o.length)
         val typing = effect == ANIM_TYPE && o.kind == OV_TEXT && o.text != null
         val img = o.art(images, art, if (typing) (o.text!!.text.length * p).toInt() else -1) ?: continue
         val k = o.stateAt(local)
-        val e = 1f - (1f - p) * (1f - p) * (1f - p)
-        var alpha = k.opacity
-        var dy = 0f
-        var grow = 1f
-        var reveal = 1f
-        if (effect == ANIM_FADE) alpha *= p
-        else if (effect == ANIM_SLIDE) { dy = (1f - e) * k.h * .8f; alpha *= p }
-        else if (effect == ANIM_POP) { grow = .3f + .7f * backOut(p); alpha *= min(1f, p * 3f) }
-        else if (effect == ANIM_WIPE || (effect == ANIM_TYPE && !typing)) reveal = e
+        // a typing text shows its letters one by one instead of being wiped in
+        val fx = if (typing) still else animFx(effect, p, k.w, k.h)
         val m = if (o.loop != LOOP_NONE) loopMotion(o.loop, local * o.loopSpeed, k.w, k.h) else still
-        alpha *= m.alpha
+        val alpha = k.opacity * fx.alpha * m.alpha
+        val reveal = fx.reveal
         val pivot = Offset(k.x, k.y)
+        val top = Offset(k.x, k.y - k.h / 2)
         withTransform({
-            translate(m.dx, dy + m.dy)
+            translate(m.dx + fx.dx, m.dy + fx.dy)
             rotate(k.rotation, pivot)
-            if (m.turn != 0f) rotate(m.turn, if (m.fromTop) Offset(k.x, k.y - k.h / 2) else pivot)
-            scale((if (k.flipH) -1f else 1f) * grow * m.sx, (if (k.flipV) -1f else 1f) * grow * m.sy, pivot)
+            if (m.turn != 0f) rotate(m.turn, if (m.fromTop) top else pivot)
+            if (fx.turn != 0f) rotate(fx.turn, if (fx.fromTop) top else pivot)
+            scale((if (k.flipH) -1f else 1f) * fx.sx * m.sx, (if (k.flipV) -1f else 1f) * fx.sy * m.sy, pivot)
         }) {
             val left = k.x - k.w / 2
             val top = k.y - k.h / 2
             clipRect(left, top - 1f, left + k.w * reveal, top + k.h + 1f) {
-                drawLooked(img, IntOffset(left.roundToInt(), top.roundToInt()), IntSize(k.w.roundToInt().coerceAtLeast(1), k.h.roundToInt().coerceAtLeast(1)), alpha, o.look)
+                drawLooked(img, IntOffset(left.roundToInt(), top.roundToInt()), IntSize(k.w.roundToInt().coerceAtLeast(1), k.h.roundToInt().coerceAtLeast(1)), alpha, if (o.loop == LOOP_RAINBOW) o.look.copy(wash = m.hue * 180f) else o.look)
             }
         }
     }

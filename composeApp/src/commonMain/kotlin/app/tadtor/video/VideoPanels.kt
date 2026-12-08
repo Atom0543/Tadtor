@@ -80,6 +80,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -152,13 +157,21 @@ fun ProjectPanel(doc: VideoDoc, background: Boolean, onDoc: (VideoDoc) -> Unit) 
     )
 }
 
-/** A main-track clip: speed and its own sound. */
+/**
+ * A main-track clip: speed, its own sound, light and colour, and how it moves: in and out, a camera move and keys.
+ * It starts at timeline second [start] in a [cw]x[ch] frame; [t] is the playhead, seconds from that start.
+ */
 @Composable
 fun ClipPanel(
     clip: VClip,
     sample: ImageBitmap?,
+    start: Double,
+    t: Double,
+    cw: Int,
+    ch: Int,
     onPreview: ((VClip) -> VClip) -> Unit,
     onChange: ((VClip) -> VClip) -> Unit,
+    onSeek: (Double) -> Unit,
     onDelete: () -> Unit,
 ) {
     Title(clip.name, tr("ยาว ${fmtTime(clip.length)}", "Length ${fmtTime(clip.length)}"))
@@ -202,6 +215,22 @@ fun ClipPanel(
         }
     }
     if (clip.kind != CLIP_COLOR) LookSection(clip.look, sample, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
+    PanelDivider()
+    EffectSection(clip.animIn, clip.animOut, clip.animDur, false) { i, o, d -> onChange { it.copy(animIn = i, animOut = o, animDur = d) } }
+    PanelSection(tr("กล้องเคลื่อน", "Camera move")) {
+        DemoGrid((0 until MOVE_COUNT).toList(), moveNames(), clip.move, { m -> onChange { it.copy(move = m) } }) { k, s ->
+            // the move over three seconds, again and again
+            demoMove(k, (s % 3.0 / 3.0).toFloat())
+        }
+    }
+    // where it sits in the frame, keyed like a picture on top
+    val track = clip.track(start, cw, ch)
+    KeySections(track, t, { o -> onPreview { it.fromTrack(o, cw, ch) } }, { o -> onChange { it.fromTrack(o, cw, ch) } }, onSeek, lockable = false)
+    if (clip.keys.isNotEmpty()) {
+        TextButton(onClick = { onChange { it.copy(keys = emptyList(), keyed = false, draft = null) } }, modifier = Modifier.padding(start = 8.dp)) {
+            Text(tr("กลับเต็มเฟรม", "Fill the frame again"))
+        }
+    }
     PanelDivider()
     DeleteButton(tr("ลบคลิปนี้", "Delete clip"), onDelete)
 }
@@ -253,25 +282,104 @@ fun TextSection(spec: TextSpec, art: OverlayArt, onPreview: (TextSpec) -> Unit, 
     PanelSection(tr("พื้นหลังข้อความ", "Text background")) { ColorRow(spec.bg, { onChange(spec.copy(bg = it)) }, clearLabel = tr("ไม่มี", "None")) }
 }
 
-/** Entrance and exit effects of a text. */
+/** Names of the entrance and exit effects, in [ANIM_NONE]..[ANIM_ELASTIC] order. */
 @Composable
-fun EffectSection(o: Overlay, onChange: (Overlay) -> Unit) {
-    val names = listOf(tr("ไม่มี", "None"), tr("จาง", "Fade"), tr("เลื่อน", "Slide"), tr("เด้ง", "Pop"), tr("กวาด", "Wipe"), tr("พิมพ์ทีละตัว", "Typewriter"))
-    PanelSection(tr("เอฟเฟกต์ตอนขึ้น", "Entrance effect")) { ChoiceRow("", names, o.animIn) { onChange(o.copy(animIn = it)) } }
-    PanelSection(tr("เอฟเฟกต์ตอนหาย", "Exit effect")) { ChoiceRow("", names, o.animOut) { onChange(o.copy(animOut = it)) } }
-    if (o.animIn != ANIM_NONE || o.animOut != ANIM_NONE) {
-        PanelSection(tr("ความยาวเอฟเฟกต์", "Effect length")) {
-            NumberField(tr("วินาที", "Sec"), o.animDur, { v -> onChange(o.copy(animDur = v)) }, { v -> onChange(o.copy(animDur = v)) }, Modifier.fillMaxWidth(), suffix = "s", step = .02f, min = .1f, max = 5f, decimals = 2)
+fun effectNames() = listOf(
+    tr("ไม่มี", "None"), tr("จาง", "Fade"), tr("เลื่อนขึ้น", "Slide up"), tr("เด้ง", "Pop"), tr("กวาด", "Wipe"), tr("พิมพ์ทีละตัว", "Typewriter"),
+    tr("ซูมเข้า", "Zoom in"), tr("ซูมออก", "Zoom out"), tr("หมุนเข้า", "Spin"), tr("ตกกระเด้ง", "Drop"), tr("จากซ้าย", "From left"),
+    tr("จากขวา", "From right"), tr("พลิก", "Flip"), tr("แกว่งลง", "Swing"), tr("ยืดหยุ่น", "Elastic"),
+)
+
+/**
+ * Entrance and exit effects ([animIn], [animOut], each [animDur] seconds), every one shown moving on its tile.
+ * The typewriter is offered only for a text ([typing]).
+ */
+@Composable
+fun EffectSection(animIn: Int, animOut: Int, animDur: Float, typing: Boolean, onChange: (Int, Int, Float) -> Unit) {
+    val names = effectNames()
+    var side by remember { mutableStateOf(0) }
+    val ids = (0 until ANIM_COUNT).filter { typing || it != ANIM_TYPE }
+    PanelSection(tr("ท่าเข้า-ออก", "In and out")) {
+        ChoiceRow("", listOf(tr("ตอนขึ้น", "In"), tr("ตอนหาย", "Out")), side) { side = it }
+        Spacer(Modifier.height(8.dp))
+        DemoGrid(ids, names, if (side == 0) animIn else animOut, { k -> if (side == 0) onChange(k, animOut, animDur) else onChange(animIn, k, animDur) }) { k, s ->
+            // in over .8 s, then held; an exit plays it backwards
+            val q = (s % 1.8 / .8).toFloat().coerceIn(0f, 1f)
+            val d = size.height * .56f
+            demoItem(animFx(k, if (side == 0) q else 1f - q, d, d), d)
+        }
+    }
+    if (animIn != ANIM_NONE || animOut != ANIM_NONE) {
+        PanelSection(tr("ความยาวท่า", "Effect length")) {
+            NumberField(tr("วินาที", "Sec"), animDur, { v -> onChange(animIn, animOut, v) }, { v -> onChange(animIn, animOut, v) }, Modifier.fillMaxWidth(), suffix = "s", step = .02f, min = .1f, max = 5f, decimals = 2)
         }
     }
 }
 
-/** Names of the loop motions, in [LOOP_NONE]..[LOOP_SWAY] order. */
+/** Names of the loop motions, in [LOOP_NONE]..[LOOP_RAINBOW] order. */
 @Composable
 fun motionNames() = listOf(
     tr("ไม่ขยับ", "Still"), tr("เด้ง", "Bounce"), tr("หมุน", "Spin"), tr("เต้นตุบ", "Pulse"), tr("ส่าย", "Wiggle"), tr("ลอย", "Float"),
     tr("สั่น", "Shake"), tr("แกว่ง", "Swing"), tr("กะพริบ", "Blink"), tr("เยลลี่", "Jelly"), tr("โยกซ้ายขวา", "Sway"),
+    tr("หัวใจเต้น", "Heartbeat"), tr("วนเป็นวง", "Orbit"), tr("ทาดา", "Tada"), tr("พลิกวน", "Flip"), tr("แฟลช", "Flash"), tr("สีรุ้ง", "Rainbow"),
 )
+
+/** Names of the camera moves, in [MOVE_NONE]..[MOVE_SHAKE] order. */
+@Composable
+fun moveNames() = listOf(
+    tr("ไม่มี", "None"), tr("ค่อยๆ ซูมเข้า", "Push in"), tr("ค่อยๆ ซูมออก", "Pull out"), tr("แพนซ้าย", "Pan left"), tr("แพนขวา", "Pan right"),
+    tr("แพนขึ้น", "Pan up"), tr("แพนลง", "Pan down"), tr("ซูมกระแทก", "Punch in"), tr("กล้องสั่น", "Camera shake"),
+)
+
+/** Tiles in rows of three, each playing [demo] (given its id and the seconds gone by), [selected] outlined. */
+@Composable
+private fun DemoGrid(ids: List<Int>, names: List<String>, selected: Int, onPick: (Int) -> Unit, demo: DrawScope.(Int, Double) -> Unit) {
+    val time = clockSeconds()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (row in ids.chunked(3)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (k in row) {
+                val on = k == selected
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) Palette.accent.copy(alpha = .14f) else Palette.raised)
+                        .border(1.5.dp, if (on) Palette.accent else Color.Transparent, RoundedCornerShape(8.dp))
+                        .clickable { onPick(k) }.padding(5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Canvas(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(5.dp))) { demo(k, time.value) }
+                    Spacer(Modifier.height(4.dp))
+                    Text(names[k], style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Palette.accent else Palette.text)
+                }
+            }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+/** A [d]-sized square in the middle of a tile, moved as [m] says. */
+private fun DrawScope.demoItem(m: Motion, d: Float) {
+    val pivot = Offset(size.width / 2, size.height / 2)
+    val tint = if (m.hue != 0f) Color.hsv(m.hue * 180f % 360f, .65f, 1f) else Palette.accent
+    withTransform({
+        translate(m.dx, m.dy)
+        if (m.turn != 0f) rotate(m.turn, if (m.fromTop) Offset(pivot.x, pivot.y - d / 2) else pivot)
+        scale(m.sx, m.sy, pivot)
+    }) {
+        clipRect(pivot.x - d / 2, 0f, pivot.x - d / 2 + d * m.reveal, size.height) {
+            drawRoundRect(tint, Offset(pivot.x - d / 2, pivot.y - d / 2), Size(d, d), CornerRadius(d * .2f), alpha = m.alpha.coerceIn(0f, 1f))
+        }
+    }
+}
+
+/** A camera move [move] over the transition cards, [u] of the way through. */
+private fun DrawScope.demoMove(move: Int, u: Float) {
+    val m = moveMotion(move, u, size.width, size.height)
+    val mid = Offset(size.width / 2, size.height / 2)
+    withTransform({
+        translate(m.dx, m.dy)
+        if (m.turn != 0f) rotate(m.turn, mid)
+        scale(m.sx, m.sy, mid)
+    }) { cardA() }
+}
 
 /** Seconds since this was first shown, counted on every frame; for moving previews. */
 @Composable
@@ -292,10 +400,15 @@ fun Modifier.looping(loop: Int, time: State<Double>): Modifier = if (loop == LOO
     transformOrigin = if (m.fromTop) TransformOrigin(.5f, 0f) else TransformOrigin.Center
 }
 
-/** The ready-made motion of an icon and how fast it goes. */
+/** The motion an item repeats the whole time it shows, each tile playing it, and how fast it goes. */
 @Composable
 fun MotionSection(o: Overlay, onChange: (Overlay) -> Unit) {
-    PanelSection(tr("ท่าขยับ", "Motion")) { ChoiceRow("", motionNames(), o.loop) { onChange(o.copy(loop = it)) } }
+    PanelSection(tr("ท่าวนซ้ำ", "Repeating motion")) {
+        DemoGrid((0 until LOOP_COUNT).toList(), motionNames(), o.loop, { onChange(o.copy(loop = it)) }) { k, s ->
+            val d = size.height * .5f
+            demoItem(loopMotion(k, s, d, d), d)
+        }
+    }
     if (o.loop != LOOP_NONE) {
         PanelSection(tr("ความเร็ว", "Speed")) {
             NumberField(tr("รอบ/วินาที", "Rounds/s"), o.loopSpeed, { v -> onChange(o.copy(loopSpeed = v)) }, { v -> onChange(o.copy(loopSpeed = v)) }, Modifier.fillMaxWidth(), step = .1f, min = .1f, max = 5f, decimals = 1)
@@ -315,11 +428,6 @@ fun OverlayPanel(
     onDelete: () -> Unit,
     head: @Composable () -> Unit,
 ) {
-    val inside = t >= 0 && t <= o.length
-    val rt = t.coerceIn(0.0, o.length)
-    val k = o.stateAt(rt)
-    fun prev(f: (Key) -> Key) = onPreview(o.edit(rt, f))
-    fun set(f: (Key) -> Key) = onChange(o.edit(rt, f))
     Title(o.name, if (o.group != null) tr("กลุ่มจากโปรเจกต์รูปภาพ", "Group from an image project") else "")
     head()
     PanelSection(tr("ช่วงเวลา", "Timing")) {
@@ -329,27 +437,82 @@ fun OverlayPanel(
             NumberField(tr("นาน", "Dur"), o.length.toFloat(), { v -> onPreview(o.copy(length = v.toDouble())) }, { v -> onChange(o.copy(length = v.toDouble())) }, Modifier.weight(1f), suffix = "s", step = .05f, min = .1f, decimals = 2)
         }
     }
+    KeySections(o, t, onPreview, onChange, onSeek, lockable = true)
+    PanelDivider()
+    if (o.group != null) {
+        TextButton(onClick = onUngroup, modifier = Modifier.padding(start = 8.dp, top = 8.dp)) {
+            Icon(Icons.AutoMirrored.Outlined.CallSplit, null, Modifier.size(17.dp))
+            Gap(6)
+            Text(tr("แยกกลุ่มเป็นรูปย่อย", "Ungroup into pictures"))
+        }
+    }
+    DeleteButton(tr("ลบชิ้นนี้", "Delete"), onDelete)
+}
+
+/** A key held to be pasted onto another key, of any overlay or main clip. */
+private var keyClipboard by mutableStateOf<Key?>(null)
+
+/** Ready-made custom eases: name and the curve's two handles. */
+@Composable
+private fun easePresets() = listOf(
+    tr("นุ่มนวล", "Smooth") to listOf(.25f, .1f, .25f, 1f),
+    tr("พุ่งแล้วช้า", "Fast out") to listOf(.16f, 1f, .3f, 1f),
+    tr("เลยแล้วกลับ", "Overshoot") to listOf(.34f, 1.56f, .64f, 1f),
+    tr("ถอยก่อนไป", "Anticipate") to listOf(.36f, -.4f, .66f, 1f),
+)
+
+/**
+ * Keyframes of [o] (also a main clip seen as an overlay) at [t] seconds from its start: the keys, copy and paste,
+ * moving every key at once, then position, size, rotation, opacity, flips and the easing between keys.
+ * [lockable]: whether the size can be unlocked from its shape.
+ */
+@Composable
+fun KeySections(o: Overlay, t: Double, onPreview: (Overlay) -> Unit, onChange: (Overlay) -> Unit, onSeek: (Double) -> Unit, lockable: Boolean) {
+    val inside = t >= 0 && t <= o.length
+    val rt = t.coerceIn(0.0, o.length)
+    val k = o.stateAt(rt)
+    fun prev(f: (Key) -> Key) = onPreview(o.edit(rt, f))
+    fun set(f: (Key) -> Key) = onChange(o.edit(rt, f))
     PanelSection(tr("คีย์เฟรม", "Keyframes")) {
         val at = o.keyAt(rt)
+        // a change made between keys waits here until it is kept as a key
+        val waiting = o.animated && at < 0 && o.draft != null && abs(o.draft.t - rt) < 1 / 120.0
         Row(verticalAlignment = Alignment.CenterVertically) {
             ToolButton(Icons.Outlined.ChevronLeft, tr("คีย์ก่อนหน้า", "Previous key"), { o.keys.lastOrNull { it.t < rt - 1e-3 }?.let { onSeek(o.at + it.t) } })
-            // a change made between keys waits here until it is kept as a key
-            val waiting = o.animated && at < 0 && o.draft != null && abs(o.draft.t - rt) < 1 / 120.0
             ToolButton(Icons.Outlined.AddCircleOutline, tr("เพิ่มคีย์ที่เส้นเวลา", "Add key at playhead"), { onChange(o.addKey(rt)) }, enabled = inside && (!o.animated || at < 0), selected = waiting)
             ToolButton(Icons.Outlined.RemoveCircleOutline, tr("ลบคีย์นี้", "Remove this key"), { onChange(o.removeKey(rt)) }, enabled = at >= 0 && o.animated)
             ToolButton(Icons.Outlined.ChevronRight, tr("คีย์ถัดไป", "Next key"), { o.keys.firstOrNull { it.t > rt + 1e-3 }?.let { onSeek(o.at + it.t) } })
-            Gap(8)
-            Text(
-                if (!o.animated) tr("ภาพนิ่ง · กด + เพื่อเริ่มทำคีย์เฟรม", "Still · press + to start keyframes")
-                else if (waiting) tr("ยังไม่บันทึก · กด + เพื่อเก็บตำแหน่งนี้เป็นคีย์", "Not kept yet · press + to keep this as a key")
-                else if (at >= 0) tr("อยู่ที่คีย์ ${at + 1} จาก ${o.keys.size} · ลากรูปเพื่อแก้คีย์นี้", "On key ${at + 1} of ${o.keys.size} · drag to change it")
-                else tr("ระหว่างคีย์ · ลากรูปแล้วกด + เพื่อเพิ่มคีย์", "Between keys · drag, then press + to add a key"),
-                style = MaterialTheme.typography.bodySmall, color = if (waiting) Palette.accent else Palette.textFaint,
-            )
+            ToolButton(Icons.Outlined.ContentCopy, tr("คัดลอกตำแหน่งนี้", "Copy this key"), { keyClipboard = k })
+            val held = keyClipboard
+            ToolButton(Icons.Outlined.ContentPaste, tr("วางตำแหน่งที่คัดลอกไว้", "Paste the copied key"), {
+                if (held != null) {
+                    val pasted = o.edit(rt) { it.copy(x = held.x, y = held.y, w = held.w, h = held.h, rotation = held.rotation, opacity = held.opacity, flipH = held.flipH, flipV = held.flipV) }
+                    // between keys the pasted place becomes a key of its own
+                    onChange(if (o.animated) pasted.addKey(rt) else pasted)
+                }
+            }, enabled = inside && held != null)
         }
+        Gap(4)
+        Text(
+            if (!o.animated) tr("ภาพนิ่ง · กด + เพื่อเริ่มทำคีย์เฟรม", "Still · press + to start keyframes")
+            else if (waiting) tr("ยังไม่บันทึก · กด + เพื่อเก็บตำแหน่งนี้เป็นคีย์", "Not kept yet · press + to keep this as a key")
+            else if (at >= 0) tr("อยู่ที่คีย์ ${at + 1} จาก ${o.keys.size} · ลากรูปเพื่อแก้คีย์นี้", "On key ${at + 1} of ${o.keys.size} · drag to change it")
+            else tr("ระหว่างคีย์ · ลากรูปแล้วกด + เพื่อเพิ่มคีย์", "Between keys · drag, then press + to add a key"),
+            style = MaterialTheme.typography.bodySmall, color = if (waiting) Palette.accent else Palette.textFaint,
+        )
         // every key: when it is and what it holds; click one to go there
         if (o.animated) {
             Gap(6)
+            // every key earlier or later together, staying inside the item
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("เลื่อนทุกคีย์", "Move all keys"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim, modifier = Modifier.weight(1f))
+                for (d in listOf(-.1, .1)) {
+                    val fits = o.keys.first().t + d >= -1e-9 && o.keys.last().t + d <= o.length + 1e-9
+                    TextButton(onClick = { onChange(o.copy(keys = o.keys.map { it.copy(t = it.t + d) }, draft = null)) }, enabled = fits) {
+                        Text(if (d < 0) tr("−0.1 วิ", "−0.1 s") else tr("+0.1 วิ", "+0.1 s"))
+                    }
+                }
+            }
             o.keys.forEachIndexed { i, key ->
                 val on = i == at
                 Row(
@@ -382,11 +545,11 @@ fun OverlayPanel(
             fun withW(c: Key, v: Float) = if (o.lockRatio) c.copy(w = v, h = v * ratio) else c.copy(w = v)
             fun withH(c: Key, v: Float) = if (o.lockRatio) c.copy(h = v, w = v / ratio) else c.copy(h = v)
             NumberField(tr("กว้าง", "W"), k.w, { v -> prev { withW(it, v) } }, { v -> set { withW(it, v) } }, Modifier.weight(1f), min = 1f)
-            ToolButton(
+            if (lockable) ToolButton(
                 if (o.lockRatio) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                 if (o.lockRatio) tr("ปลดล็อกสัดส่วน", "Unlock proportions") else tr("ล็อกสัดส่วน", "Lock proportions"),
                 { onChange(o.copy(lockRatio = !o.lockRatio)) }, selected = o.lockRatio,
-            )
+            ) else Gap(8)
             NumberField(tr("สูง", "H"), k.h, { v -> prev { withH(it, v) } }, { v -> set { withH(it, v) } }, Modifier.weight(1f), min = 1f)
         }
     }
@@ -420,6 +583,12 @@ fun OverlayPanel(
                 ChoiceRow("", listOf(tr("เร่งแล้วผ่อน", "In-out"), tr("กำหนดเอง", "Custom")), if (key.ease == EASE_IN_OUT) 0 else if (key.ease == EASE_CUSTOM) 1 else -1) { e ->
                     setKey({ it.copy(ease = if (e == 0) EASE_IN_OUT else EASE_CUSTOM) }, true)
                 }
+                val presets = easePresets()
+                val chosen = if (key.ease != EASE_CUSTOM) -1 else presets.indexOfFirst { (_, c) -> abs(c[0] - key.c1x) + abs(c[1] - key.c1y) + abs(c[2] - key.c2x) + abs(c[3] - key.c2y) < 1e-3f }
+                Chips(presets.map { it.first }, chosen) { i ->
+                    val c = presets[i].second
+                    setKey({ it.copy(ease = EASE_CUSTOM, c1x = c[0], c1y = c[1], c2x = c[2], c2y = c[3]) }, true)
+                }
                 if (key.ease == EASE_CUSTOM) {
                     BezierEditor(key, onPreview = { f -> setKey(f, false) }, onCommit = { f -> setKey(f, true) })
                     Row {
@@ -436,15 +605,6 @@ fun OverlayPanel(
             }
         }
     }
-    PanelDivider()
-    if (o.group != null) {
-        TextButton(onClick = onUngroup, modifier = Modifier.padding(start = 8.dp, top = 8.dp)) {
-            Icon(Icons.AutoMirrored.Outlined.CallSplit, null, Modifier.size(17.dp))
-            Gap(6)
-            Text(tr("แยกกลุ่มเป็นรูปย่อย", "Ungroup into pictures"))
-        }
-    }
-    DeleteButton(tr("ลบชิ้นนี้", "Delete"), onDelete)
 }
 
 /** Drag the two handles to shape a custom ease curve. */
@@ -735,30 +895,11 @@ private fun DrawScope.cardB() {
 @Composable
 fun TransitionPanel(clip: VClip, real: Double, onPreview: ((VClip) -> VClip) -> Unit, onChange: ((VClip) -> VClip) -> Unit) {
     Title(tr("ทรานซิชั่น", "Transition"), tr("เข้าสู่ ${clip.name}", "Into ${clip.name}"))
-    val names = transitionNames()
-    val time = clockSeconds()
     PanelSection(tr("แบบสำเร็จรูป", "Ready-made")) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (row in (0 until TR_COUNT).chunked(3)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (k in row) {
-                    val on = k == clip.trans
-                    Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) Palette.accent.copy(alpha = .14f) else Palette.raised)
-                            .border(1.5.dp, if (on) Palette.accent else Color.Transparent, RoundedCornerShape(8.dp))
-                            .clickable { onChange { it.copy(trans = k) } }.padding(5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Canvas(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(5.dp))) {
-                            // a second of change, then a pause on each side
-                            val q = (time.value % 1.6 - .3).toFloat().coerceIn(0f, 1f)
-                            drawTransition(k, q, size.width, size.height, { cardA() }, { cardB() })
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(names[k], style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Palette.accent else Palette.text)
-                    }
-                }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-            }
+        DemoGrid((0 until TR_COUNT).toList(), transitionNames(), clip.trans, { k -> onChange { it.copy(trans = k) } }) { k, s ->
+            // a second of change, then a pause on each side
+            val q = (s % 1.6 - .3).toFloat().coerceIn(0f, 1f)
+            drawTransition(k, q, size.width, size.height, { cardA() }, { cardB() })
         }
     }
     if (clip.trans != TR_NONE) {

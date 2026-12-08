@@ -19,6 +19,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,22 +42,54 @@ actual suspend fun pickFiles(title: String, extensions: List<String>, multiple: 
         wait.await()
     }
     Droid.picking = null
-    return withContext(Dispatchers.IO) {
-        val resolver = Droid.context.contentResolver
-        uris.mapNotNull { uri ->
+    if (uris.isEmpty()) return emptyList()
+    val resolver = Droid.context.contentResolver
+    // name and size of each, so a long copy can show how far it is
+    val found = withContext(Dispatchers.IO) {
+        uris.map { uri ->
             runCatching {
-                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
-                } ?: "file"
-                // a folder per pick, so two files of the same name never meet
-                val dir = File(Droid.context.cacheDir, "picked/${System.nanoTime()}").apply { mkdirs() }
-                val dest = File(dir, name.replace('/', '_'))
-                resolver.openInputStream(uri)!!.use { input -> dest.outputStream().use { input.copyTo(it) } }
-                dest.absolutePath
-            }.getOrNull()
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) (c.getString(0) ?: "file") to (if (c.isNull(1)) 0L else c.getLong(1)) else null
+                }
+            }.getOrNull() ?: ("file" to 0L)
         }
     }
+    val total = found.sumOf { it.second }.coerceAtLeast(1L)
+    var done = 0L
+    pickProgress = 0f
+    try {
+        return withContext(Dispatchers.IO) {
+            uris.mapIndexedNotNull { i, uri ->
+                ensureActive()
+                runCatching {
+                    // a folder per pick, so two files of the same name never meet
+                    val dir = File(pickedDir(), "${System.nanoTime()}").apply { mkdirs() }
+                    val dest = File(dir, found[i].first.replace('/', '_'))
+                    // streamed a piece at a time: a video of hundreds of MB never sits in memory whole
+                    resolver.openInputStream(uri)!!.use { input ->
+                        dest.outputStream().use { out ->
+                            val buf = ByteArray(1 shl 20)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                // cancelled: the half-copied file goes
+                                if (!isActive) { out.close(); dest.delete(); return@runCatching null }
+                                out.write(buf, 0, n)
+                                done += n
+                                pickProgress = (done.toFloat() / total).coerceAtMost(1f)
+                            }
+                        }
+                    }
+                    dest.absolutePath
+                }.getOrNull()
+            }.also { ensureActive() }
+        }
+    } finally {
+        pickProgress = -1f
+    }
 }
+
+actual fun pickedDir(): String? = File(Droid.context.cacheDir, "picked").absolutePath
 
 /** Saves into Download/Tadtor; a file already there of that name gets a number instead of being replaced. */
 actual suspend fun pickSaveFile(title: String, name: String, ext: String): String? {

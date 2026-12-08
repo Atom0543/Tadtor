@@ -114,11 +114,18 @@ object Store {
 
     fun assetPath(id: String, name: String) = Path(projectDir(id), "assets", name).toString()
 
-    /** Copies a file the user picked into the project, so the project keeps working if the original moves. */
+    /**
+     * Brings a file the user picked into the project, so the project keeps working if the original moves.
+     * It is streamed, never held in memory whole; the picker's own copy (Android) is moved in rather than copied again.
+     */
     fun importAsset(id: String, source: String): String {
         val base = source.substringAfterLast('\\').substringAfterLast('/')
         val name = "${nowMillis().toString(36)}_$base"
-        writeBytes(Path(assetPath(id, name)), readBytes(source))
+        val dest = Path(assetPath(id, name))
+        dest.parent?.let { SystemFileSystem.createDirectories(it) }
+        val picked = pickedDir()
+        val moved = picked != null && source.startsWith(picked) && runCatching { SystemFileSystem.atomicMove(Path(source), dest) }.isSuccess
+        if (!moved) SystemFileSystem.source(Path(source)).buffered().use { s -> SystemFileSystem.sink(dest).buffered().use { it.transferFrom(s) } }
         return name
     }
 

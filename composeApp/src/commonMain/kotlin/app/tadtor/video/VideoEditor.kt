@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,16 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.AutoAwesomeMotion
+import androidx.compose.material.icons.outlined.Animation
+import androidx.compose.material.icons.outlined.Loop
+import androidx.compose.material.icons.outlined.OpenWith
+import androidx.compose.material.icons.outlined.PhotoFilter
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.ui.graphics.Brush
+import app.tadtor.ON_ANDROID
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Layers
@@ -158,6 +169,7 @@ import app.tadtor.json
 import app.tadtor.mixArgs
 import app.tadtor.nowMillis
 import app.tadtor.pickFiles
+import app.tadtor.pickProgress
 import app.tadtor.pickSaveFile
 import app.tadtor.pictureExts
 import app.tadtor.probeMedia
@@ -283,6 +295,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     var shelfOpen by remember { mutableStateOf(true) }
     // on a phone held upright: which panel is slid up
     var sheet by remember { mutableStateOf(SHEET_NONE) }
+    // the tool of the selection whose choices the panel shows
+    var tool by remember { mutableStateOf(TOOL_NONE) }
     val vframes = remember { mutableStateMapOf<String, ImageBitmap>() }
     var dragItem by remember { mutableStateOf<MediaItem?>(null) }
     var dragPos by remember { mutableStateOf(Offset.Zero) }
@@ -318,6 +332,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         "noModel" to t("โหลดตัวลบพื้นหลังไม่สำเร็จ ลองใหม่อีกครั้ง", "Could not download the background remover, try again"),
         "cutting" to t("กำลังลบพื้นหลังทีละเฟรม…", "Removing the background frame by frame…"),
         "cutFail" to t("ลบพื้นหลังวิดีโอไม่สำเร็จ", "Could not remove the video background"),
+        "importing" to t("กำลังนำเข้าไฟล์…", "Bringing the files in…"),
         "reversing" to t("กำลังทำคลิปเล่นย้อนกลับ…", "Making the clip play backwards…"),
         "revFail" to t("ทำคลิปเล่นย้อนกลับไม่สำเร็จ", "Could not reverse the clip"),
         "text" to t("ข้อความ", "Text"), "blank" to t("หน้าว่างสีพื้น", "Blank colour slide"),
@@ -743,6 +758,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     suspend fun bring(paths: List<String>, sound: Boolean): List<MediaItem> {
         val got = mutableListOf<MediaItem>()
         val failed = mutableListOf<String>()
+        busyText = txt.getValue("importing")
+        busyProgress = -1f
         for (p in paths) {
             val file = p.substringAfterLast('\\').substringAfterLast('/')
             val title = file.substringBeforeLast('.')
@@ -757,6 +774,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             got += MediaItem(name, title, if (sound) LIB_SOUND else LIB_VIDEO, info.duration, info.hasAudio)
         }
         error = if (failed.isEmpty()) "" else txt.getValue(if (sound) "noSound" else "noMedia") + failed.joinToString(", ")
+        busyText = ""
         return got
     }
     /**
@@ -827,16 +845,28 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         if (dropped) drop(m, dragPos)
         dragItem = null
     }
-    fun addVideos() = scope.launch {
+    /** Picking and bringing files in: shown as busy (the copy of a big video takes a while) and stopped by its cancel. */
+    fun importing(block: suspend () -> Unit) {
+        busyJob = scope.launch {
+            try {
+                block()
+            } finally {
+                busyText = ""
+                busyProgress = -1f
+                busyJob = null
+            }
+        }
+    }
+    fun addVideos() = importing {
         val paths = pickFiles(txt.getValue("video"), videoExts, multiple = true)
         if (paths.isNotEmpty()) place(bring(paths, false))
     }
-    fun addPictures(asClip: Boolean) = scope.launch {
+    fun addPictures(asClip: Boolean) = importing {
         val paths = pickFiles(txt.getValue(if (asClip) "still" else "over"), pictureExts, multiple = true)
         if (paths.isNotEmpty()) place(bring(paths, false), over = !asClip)
     }
     /** The shelf's +: files go onto the shelf only, to be placed later. */
-    fun shelfImport(sound: Boolean) = scope.launch {
+    fun shelfImport(sound: Boolean) = importing {
         val paths = if (sound) pickFiles(txt.getValue("music"), soundExts, multiple = true) else pickFiles(txt.getValue("media"), videoExts + pictureExts, multiple = true)
         val got = if (paths.isEmpty()) emptyList() else bring(paths, sound)
         if (got.isNotEmpty()) commit(history.current.shelve(got))
@@ -864,7 +894,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         val k = Key(0.0, cw / 2f, ch / 2f, side * img.width / max(img.width, img.height), side * img.height / max(img.width, img.height))
         addOverlay(Overlay(newId(), "", s.name, playhead, 3.0, listOf(k), kind = OV_STICKER, sticker = s.id, tint = s.color, loop = loop))
     }
-    fun addMusic() = scope.launch {
+    fun addMusic() = importing {
         val paths = pickFiles(txt.getValue("music"), soundExts, multiple = true)
         if (paths.isNotEmpty()) place(bring(paths, true))
     }
@@ -966,6 +996,14 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     }
 
     val selClip = doc.clips.firstOrNull { it.id == selected }
+    val selOver = doc.overlays.firstOrNull { it.id == selected }
+    // a tool stays open from one clip to the next when the next one has it too
+    LaunchedEffect(selected) { if (tool !in toolsFor(selClip, selOver)) tool = TOOL_NONE }
+    /** Opens tool [t] (or closes it when open); on a phone ([small]) its choices slide up over the timeline. */
+    fun openTool(t: Int, small: Boolean) {
+        tool = if (tool == t) TOOL_NONE else t
+        if (small) sheet = if (tool == TOOL_NONE) SHEET_NONE else SHEET_EDIT
+    }
     val selOverlays = doc.overlays.filter { it.id in sel }
     val inside = span(selected)?.let { (s, e) -> playhead > s + .05 && playhead < e - .05 } ?: false
 
@@ -1105,45 +1143,37 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         } else if (selClip != null) {
             val clipStart = doc.starts().getOrElse(doc.clips.indexOfFirst { it.id == selClip.id }) { 0.0 }
             val (cw, ch) = doc.canvas
-            ClipPanel(
-                selClip,
-                if (selClip.kind == CLIP_VIDEO) thumbs[selClip.src] else images[selClip.src],
-                clipStart, playhead - clipStart, cw, ch,
-                onPreview = { f -> history.preview(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
-                onChange = { f -> commit(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) },
-                onSeek = ::seek,
-                onDelete = ::delete,
-            )
+            val onPreview = { f: (VClip) -> VClip -> history.preview(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) }
+            val onChange = { f: (VClip) -> VClip -> commit(history.current.copy(clips = history.current.clips.updateClip(selClip.id, f))) }
+            val sample = if (selClip.kind == CLIP_VIDEO) thumbs[selClip.src] else images[selClip.src]
+            if (tool == TOOL_SPEED) SpeedSection(selClip, onPreview, onChange)
+            else if (tool == TOOL_SOUND) ClipSoundSection(selClip, onPreview, onChange)
+            else if (tool == TOOL_FILTER) FilterSection(selClip.look, sample, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
+            else if (tool == TOOL_ADJUST) AdjustSection(selClip.look, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
+            else if (tool == TOOL_ANIM) EffectSection(selClip.animIn, selClip.animOut, selClip.animDur, false) { i, o, d -> onChange { it.copy(animIn = i, animOut = o, animDur = d) } }
+            else if (tool == TOOL_CAMERA) CameraSection(selClip.move) { m -> onChange { it.copy(move = m) } }
+            else if (tool == TOOL_KEYS) ClipKeySections(selClip, clipStart, playhead - clipStart, cw, ch, onPreview, onChange, ::seek)
+            else ClipPanel(selClip, onPreview, onChange, ::delete)
         } else if (over != null) {
             val setO = { o: Overlay -> commit(history.current.copy(overlays = history.current.overlays.update(o.id) { o })) }
-            OverlayPanel(
-                over, playhead - over.at,
-                onPreview = { o -> history.preview(history.current.copy(overlays = history.current.overlays.update(o.id) { o })) },
-                onChange = setO,
-                onSeek = ::seek,
-                onUngroup = ::ungroup,
-                onDelete = ::delete,
-            ) {
-                val spec = over.text
-                if (over.kind == OV_TEXT && spec != null) {
-                    TextSection(
-                        spec, art,
-                        onPreview = { s -> history.preview(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(s, art) })) },
-                        onChange = { s -> commit(history.committed.copy(overlays = history.committed.overlays.update(over.id) { it.restyled(s, art) })) },
-                        onAddFont = { addFont { name -> commit(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(spec.copy(font = name), art) })) } },
-                    )
-                } else if (over.kind == OV_STICKER) {
-                    PanelSection(tr("สี", "Colour")) { ColorRow(over.tint, { setO(over.copy(tint = it)) }) }
-                } else if (over.kind == OV_PICTURE || over.kind == OV_VIDEO) {
-                    LookSection(
-                        over.look, if (over.kind == OV_VIDEO) thumbs[over.src] else images[over.src],
-                        { l -> history.preview(history.current.copy(overlays = history.current.overlays.update(over.id) { it.copy(look = l) })) },
-                        { l -> commit(history.current.copy(overlays = history.current.overlays.update(over.id) { it.copy(look = l) })) },
-                    )
-                }
-                // every kind comes in, goes out and repeats a motion the same way
-                EffectSection(over.animIn, over.animOut, over.animDur, over.kind == OV_TEXT) { i, o, d -> setO(over.copy(animIn = i, animOut = o, animDur = d)) }
-                MotionSection(over, setO)
+            val previewO = { o: Overlay -> history.preview(history.current.copy(overlays = history.current.overlays.update(o.id) { o })) }
+            val spec = over.text
+            val sample = if (over.kind == OV_VIDEO) thumbs[over.src] else images[over.src]
+            if (tool == TOOL_TEXT && spec != null) {
+                TextSection(
+                    spec, art,
+                    onPreview = { s -> history.preview(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(s, art) })) },
+                    onChange = { s -> commit(history.committed.copy(overlays = history.committed.overlays.update(over.id) { it.restyled(s, art) })) },
+                    onAddFont = { addFont { name -> commit(history.current.copy(overlays = history.current.overlays.update(over.id) { it.restyled(spec.copy(font = name), art) })) } },
+                )
+            }
+            else if (tool == TOOL_FILTER) FilterSection(over.look, sample, { l -> previewO(over.copy(look = l)) }, { l -> setO(over.copy(look = l)) })
+            else if (tool == TOOL_ADJUST) AdjustSection(over.look, { l -> previewO(over.copy(look = l)) }, { l -> setO(over.copy(look = l)) })
+            else if (tool == TOOL_ANIM) EffectSection(over.animIn, over.animOut, over.animDur, over.kind == OV_TEXT) { i, o, d -> setO(over.copy(animIn = i, animOut = o, animDur = d)) }
+            else if (tool == TOOL_LOOP) MotionSection(over, setO)
+            else if (tool == TOOL_KEYS) KeySections(over, playhead - over.at, previewO, setO, ::seek, lockable = true)
+            else OverlayPanel(over, previewO, setO, onUngroup = ::ungroup, onDelete = ::delete) {
+                if (over.kind == OV_STICKER) PanelSection(tr("สี", "Colour")) { ColorRow(over.tint, { setO(over.copy(tint = it)) }) }
             }
         } else if (sound != null) {
             AudioClipPanel(
@@ -1199,34 +1229,63 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         }
     }
 
-    /** The tool bar above the timeline: edits for the selection, then playback. */
+    /** The tool bar above the timeline: cuts, then the selection's own tools, then (on a computer) playback. */
     @Composable
     fun toolBar(small: Boolean) {
-        Row(Modifier.fillMaxWidth().height(if (small) 52.dp else 46.dp).background(Palette.panel).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            // the edits scroll sideways when the screen is too narrow for all of them
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                ToolChip(Icons.Outlined.ContentCut, tr("แยก", "Split"), selected != null && inside || (selected == null && under != null)) { split() }
-                // only what applies to the selection shows
-                if (inside) {
-                    ToolChip(Icons.Outlined.FirstPage, tr("ตัดหน้า", "Trim start"), true) { trimTo(true) }
-                    ToolChip(Icons.Outlined.LastPage, tr("ตัดหลัง", "Trim end"), true) { trimTo(false) }
+        val bar = rememberScrollState()
+        Row(Modifier.fillMaxWidth().height(if (small) 60.dp else 56.dp).background(Palette.panel), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                // the tools scroll sideways when the screen is too narrow for all of them
+                Row(Modifier.fillMaxHeight().horizontalScroll(bar).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ToolTile(Icons.Outlined.ContentCut, tr("แยก", "Split"), enabled = selected != null && inside || (selected == null && under != null)) { split() }
+                    // only what applies to the selection shows
+                    if (inside) {
+                        ToolTile(Icons.Outlined.FirstPage, tr("ตัดหน้า", "Trim start")) { trimTo(true) }
+                        ToolTile(Icons.Outlined.LastPage, tr("ตัดหลัง", "Trim end")) { trimTo(false) }
+                    }
+                    if (sel.isNotEmpty()) ToolTile(Icons.Outlined.Delete, tr("ลบ", "Delete")) { delete() }
+                    val canGroup = selOverlays.size > 1 && selOverlays.map { it.gid }.toSet().let { it.size > 1 || it.first().isEmpty() }
+                    val canUngroup = selOverlays.any { it.gid.isNotEmpty() } || (selOverlays.singleOrNull()?.group != null)
+                    if (canGroup) ToolTile(Icons.Outlined.Link, tr("จัดกลุ่ม", "Group")) { group() }
+                    if (canUngroup) ToolTile(Icons.Outlined.LinkOff, tr("แยกกลุ่ม", "Ungroup")) { ungroup() }
+                    val tools = toolsFor(selClip, selOver)
+                    if (tools.isNotEmpty()) {
+                        Divider()
+                        for (t in tools) ToolTile(toolIcon(t), toolName(t), on = tool == t) { openTool(t, small) }
+                    }
+                    if (selClip != null) {
+                        // the join next to the clip: into it, or for the first clip out of it
+                        val i = doc.clips.indexOfFirst { it.id == selClip.id }
+                        val into = if (i > 0) doc.clips[i] else doc.clips.getOrNull(1)
+                        if (into != null) ToolTile(Icons.Outlined.AutoAwesomeMotion, tr("ทรานซิชั่น", "Transition")) {
+                            pick(JOIN + into.id, false)
+                            if (small) sheet = SHEET_EDIT
+                        }
+                    }
+                    if (selClip != null && selClip.kind == CLIP_VIDEO) {
+                        Divider()
+                        if (selClip.hasAudio && !selClip.muted && !selClip.curved) ToolTile(Icons.Outlined.GraphicEq, tr("แยกเสียง", "Extract audio")) { extractSound() }
+                        ToolTile(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove BG")) { removeVideoBackground() }
+                        ToolTile(Icons.Outlined.SwapHoriz, if (selClip.rev == null) tr("ย้อนกลับ", "Reverse") else tr("เล่นปกติ", "Forwards")) { reverse() }
+                    }
+                    if (sel.isEmpty()) {
+                        Divider()
+                        Text(
+                            if (ON_ANDROID) tr("แตะคลิปหรือของบนจอเพื่อดูเครื่องมือ", "Tap a clip or anything on screen for its tools")
+                            else tr("คลิกคลิปหรือของบนจอเพื่อดูเครื่องมือ", "Click a clip or anything on screen for its tools"),
+                            style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp),
+                        )
+                    }
                 }
-                if (sel.isNotEmpty()) ToolChip(Icons.Outlined.Delete, tr("ลบ", "Delete"), true) { delete() }
-                val canGroup = selOverlays.size > 1 && selOverlays.map { it.gid }.toSet().let { it.size > 1 || it.first().isEmpty() }
-                val canUngroup = selOverlays.any { it.gid.isNotEmpty() } || (selOverlays.singleOrNull()?.group != null)
-                if (canGroup || canUngroup) {
-                    Divider()
-                    if (canGroup) ToolChip(Icons.Outlined.Link, tr("จัดกลุ่ม", "Group"), true) { group() }
-                    if (canUngroup) ToolChip(Icons.Outlined.LinkOff, tr("แยกกลุ่ม", "Ungroup"), true) { ungroup() }
-                }
-                if (selClip != null && selClip.kind == CLIP_VIDEO) {
-                    Divider()
-                    if (selClip.hasAudio && !selClip.muted && !selClip.curved) ToolChip(Icons.Outlined.GraphicEq, tr("แยกเสียง", "Extract audio"), true) { extractSound() }
-                    ToolChip(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background"), true) { removeVideoBackground() }
-                    ToolChip(Icons.Outlined.SwapHoriz, if (selClip.rev == null) tr("เล่นย้อนกลับ", "Reverse") else tr("เลิกย้อนกลับ", "Play forwards"), true) { reverse() }
+                // a fade at an edge says there are more tools that way
+                if (bar.canScrollBackward) Box(Modifier.align(Alignment.CenterStart).width(28.dp).fillMaxHeight().background(Brush.horizontalGradient(listOf(Palette.panel, Palette.panel.copy(alpha = 0f)))))
+                if (bar.canScrollForward) Box(Modifier.align(Alignment.CenterEnd).width(28.dp).fillMaxHeight().background(Brush.horizontalGradient(listOf(Palette.panel.copy(alpha = 0f), Palette.panel))))
             }
+            if (!small) {
+                Box(Modifier.width(1.dp).height(28.dp).background(Palette.line))
+                playControls()
+                Gap(8)
             }
-            if (!small) playControls()
         }
     }
 
@@ -1339,7 +1398,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
     ) {
         // a phone: the preview on top, the timeline below it, and the panels slide up from a bar at the bottom
         val narrow = compact
-        SystemBack(narrow && sheet != SHEET_NONE) { sheet = SHEET_NONE }
+        SystemBack(narrow && sheet != SHEET_NONE) { sheet = SHEET_NONE; tool = TOOL_NONE }
         SystemBack(full) { leaveFull() }
         Column(Modifier.fillMaxSize()) {
             BackBar(meta.name, onBack, dot = typeColor(meta.type), onTitle = { renaming = true }) {
@@ -1373,17 +1432,27 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 preview(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { previewBox = it.boundsInRoot() })
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
                 // right: the selected thing
-                Column(Modifier.width(300.dp).fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
-                    inspector()
+                Column(Modifier.width(300.dp).fillMaxHeight().background(Palette.panel)) {
+                    if (tool != TOOL_NONE) {
+                        // a tool is open: its name, and back to the basics
+                        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ToolButton(Icons.Outlined.ChevronLeft, tr("กลับ", "Back"), { tool = TOOL_NONE })
+                            Text(toolName(tool), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+                    }
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { inspector() }
                 }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
             if (narrow && sheet != SHEET_NONE) {
-                // the slid-up panel takes the timeline's place, between the preview and the bar of tabs
+                // the slid-up panel takes the timeline's place, between the preview and the bar of tabs; a tool's choices
+                // keep the tool bar above them, to move on to the next tool
+                if (sheet == SHEET_EDIT) toolBar(true)
                 Column(Modifier.weight(1.25f).fillMaxWidth().background(Palette.panel)) {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (sheet == SHEET_EDIT) tr("ปรับแต่ง", "Adjust") else tabs.first { it.third == tab }.second, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        ToolButton(Icons.Outlined.Close, tr("ปิด", "Close"), { sheet = SHEET_NONE })
+                        Text(if (sheet == SHEET_EDIT) toolName(tool) else tabs.first { it.third == tab }.second, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        ToolButton(Icons.Outlined.Close, tr("ปิด", "Close"), { sheet = SHEET_NONE; tool = TOOL_NONE })
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
                     if (sheet == SHEET_ADD) shelfBody() else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { inspector() }
@@ -1399,9 +1468,9 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                 Row(Modifier.fillMaxWidth().background(Palette.panel).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     for ((icon, label, id) in tabs) {
                         val on = sheet == SHEET_ADD && tab == id
-                        TabButton(icon, label, on, Modifier.weight(1f)) { tab = id; sheet = if (on) SHEET_NONE else SHEET_ADD }
+                        TabButton(icon, label, on, Modifier.weight(1f)) { tab = id; tool = TOOL_NONE; sheet = if (on) SHEET_NONE else SHEET_ADD }
                     }
-                    TabButton(Icons.Outlined.Tune, tr("ปรับแต่ง", "Adjust"), sheet == SHEET_EDIT, Modifier.weight(1f)) { sheet = if (sheet == SHEET_EDIT) SHEET_NONE else SHEET_EDIT }
+                    TabButton(Icons.Outlined.Tune, tr("ปรับแต่ง", "Adjust"), sheet == SHEET_EDIT && tool == TOOL_NONE, Modifier.weight(1f)) { val on = sheet == SHEET_EDIT && tool == TOOL_NONE; tool = TOOL_NONE; sheet = if (on) SHEET_NONE else SHEET_EDIT }
                 }
             }
         }
@@ -1471,7 +1540,10 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             }
         }
     }
-    if (busyText.isNotEmpty()) {
+    if (pickProgress >= 0f) {
+        // the phone copying what was picked, before it can be read
+        BusyDialog("${txt.getValue("importing")} ${(pickProgress * 100).toInt()}%", pickProgress) { busyJob?.cancel() }
+    } else if (busyText.isNotEmpty()) {
         BusyDialog(if (busyProgress >= 0f) "$busyText ${(busyProgress * 100).toInt()}%" else busyText, busyProgress) { busyJob?.cancel() }
     }
     if (exportOpen) {
@@ -1580,18 +1652,49 @@ private fun SoundRow(m: MediaItem, strong: Boolean, modifier: Modifier, onRemove
     }
 }
 
+/**
+ * One tool on the bar: its icon over its name, a thumb's width at least. [on] marks the tool whose choices are
+ * showing; a tool that cannot act now stays in place, faded, so the bar does not jump.
+ */
 @Composable
-private fun ToolChip(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
-    val tint = if (enabled) Palette.text else Palette.textFaint.copy(alpha = .4f)
-    Row(
-        Modifier.height(34.dp).clip(RoundedCornerShape(7.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun ToolTile(icon: ImageVector, label: String, enabled: Boolean = true, on: Boolean = false, onClick: () -> Unit) {
+    val tint = if (!enabled) Palette.textFaint.copy(alpha = .45f) else if (on) Palette.accent else Palette.text
+    Column(
+        Modifier.widthIn(min = 58.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+            .background(if (on) Palette.accent.copy(alpha = .14f) else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, Modifier.size(18.dp), tint = tint)
-        Gap(6)
-        Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
+        Icon(icon, null, Modifier.size(21.dp), tint = tint)
+        Spacer(Modifier.height(3.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = if (on || !enabled) tint else Palette.textDim, maxLines = 1)
     }
 }
 
+/** Space between groups of tools, with a hairline. */
 @Composable
-private fun Divider() = Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(Palette.line))
+private fun Divider() = Box(Modifier.padding(horizontal = 8.dp).width(1.dp).height(28.dp).background(Palette.line))
+
+/** The tools a main [clip] or an [over]lay has, in the order the bar shows them. */
+private fun toolsFor(clip: VClip?, over: Overlay?): List<Int> =
+    if (clip != null) {
+        (if (clip.kind == CLIP_VIDEO) listOf(TOOL_SPEED) + (if (clip.hasAudio) listOf(TOOL_SOUND) else emptyList()) else emptyList()) +
+            (if (clip.kind != CLIP_COLOR) listOf(TOOL_FILTER, TOOL_ADJUST) else emptyList()) +
+            listOf(TOOL_ANIM, TOOL_CAMERA, TOOL_KEYS)
+    } else if (over != null) {
+        (if (over.kind == OV_TEXT) listOf(TOOL_TEXT) else emptyList()) +
+            (if (over.kind == OV_PICTURE || over.kind == OV_VIDEO) listOf(TOOL_FILTER, TOOL_ADJUST) else emptyList()) +
+            listOf(TOOL_ANIM, TOOL_LOOP, TOOL_KEYS)
+    } else emptyList()
+
+private fun toolIcon(tool: Int): ImageVector =
+    if (tool == TOOL_SPEED) Icons.Outlined.Speed
+    else if (tool == TOOL_SOUND) Icons.AutoMirrored.Outlined.VolumeUp
+    else if (tool == TOOL_FILTER) Icons.Outlined.PhotoFilter
+    else if (tool == TOOL_ADJUST) Icons.Outlined.Tune
+    else if (tool == TOOL_ANIM) Icons.Outlined.Animation
+    else if (tool == TOOL_LOOP) Icons.Outlined.Loop
+    else if (tool == TOOL_CAMERA) Icons.Outlined.Videocam
+    else if (tool == TOOL_KEYS) Icons.Outlined.OpenWith
+    else Icons.Outlined.TextFields

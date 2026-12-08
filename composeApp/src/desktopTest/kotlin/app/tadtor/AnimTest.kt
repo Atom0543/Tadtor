@@ -20,7 +20,9 @@ import app.tadtor.video.ANIM_SLIDE
 import app.tadtor.video.ANIM_SPIN
 import app.tadtor.video.ANIM_ZOOM_IN
 import app.tadtor.video.CLIP_IMAGE
-import app.tadtor.video.ClipPanel
+import app.tadtor.video.CameraSection
+import app.tadtor.video.ClipKeySections
+import app.tadtor.video.EffectSection
 import app.tadtor.video.Key
 import app.tadtor.video.MOVE_COUNT
 import app.tadtor.video.MOVE_PAN_LEFT
@@ -168,7 +170,9 @@ class AnimTest {
         ImageComposeScene(360, 2400, Density(1f)) {
             TadtorTheme(LANG_TH) {
                 Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) {
-                    ClipPanel(clip, null, 0.0, 1.0, 1920, 1080, {}, {}, {}, {})
+                    EffectSection(clip.animIn, clip.animOut, clip.animDur, false) { _, _, _ -> }
+                    CameraSection(clip.move) {}
+                    ClipKeySections(clip, 0.0, 1.0, 1920, 1080, {}, {}, {})
                 }
             }
         }.use { scene ->

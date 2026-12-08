@@ -1,5 +1,9 @@
 package app.tadtor
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
 // Only what truly differs between Windows and Android lives behind expect/actual.
 
 /** Running on a phone or tablet rather than Windows. */
@@ -77,3 +81,12 @@ expect fun mcpBridge(): List<String>?
 /** Runs [onBack] for the phone's Back button or gesture while [enabled]; nothing on Windows. */
 @androidx.compose.runtime.Composable
 expect fun SystemBack(enabled: Boolean, onBack: () -> Unit)
+
+/**
+ * Folder where the file picker leaves its own copies of the chosen files (Android); a file there belongs to the
+ * app and may be moved rather than copied. Null where the picker gives the user's real files (Windows).
+ */
+expect fun pickedDir(): String?
+
+/** How far the picker is in copying the chosen files in: -1 when it is not copying, else 0..1. */
+var pickProgress by mutableStateOf(-1f)

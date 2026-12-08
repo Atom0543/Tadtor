@@ -93,6 +93,9 @@ class RenderVideo {
             scene.shot("probe-sticker-timeline")
             scene.click(200f, 725f)
             scene.shot("video-clip-selected")
+            scene.click(284f, 520f)
+            scene.shot("video-tool-filter")
+            scene.click(284f, 520f)
             scene.click(768f, 268f)
             scene.shot("video-text-selected")
             // clicking the 1.5 s keyframe diamond takes the playhead there
@@ -170,6 +173,13 @@ class RenderVideo {
             scene.click(330f, 715f)
             scene.settle(20)
             scene.shot("video-phone-edit")
+            scene.click(330f, 715f)
+            scene.click(130f, 590f)
+            scene.settle(20)
+            scene.shot("video-phone-clip")
+            scene.click(294f, 352f)
+            scene.settle(20)
+            scene.shot("video-phone-tool")
         }
         val empty = app.tadtor.video.createVideoProject("ว่าง", app.tadtor.video.ASPECT_9_16)
         onUi { ImageComposeScene(1536, 800, Density(1f), coroutineContext = ui) { TadtorTheme(LANG_TH) { VideoEditor(empty, emptyList(), {}, {}) } } }.use { scene ->

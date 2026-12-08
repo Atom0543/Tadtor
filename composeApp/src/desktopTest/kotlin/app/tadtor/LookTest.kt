@@ -23,7 +23,8 @@ import app.tadtor.video.FILTER_BW
 import app.tadtor.video.FILTER_VINTAGE
 import app.tadtor.video.Key
 import app.tadtor.video.Look
-import app.tadtor.video.LookSection
+import app.tadtor.video.AdjustSection
+import app.tadtor.video.FilterSection
 import app.tadtor.video.OV_PICTURE
 import app.tadtor.video.Overlay
 import app.tadtor.video.VClip
@@ -39,6 +40,7 @@ import java.awt.image.BufferedImage
 import java.io.File
 import kotlin.math.abs
 import kotlin.test.Test
+import androidx.compose.foundation.background
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -137,8 +139,10 @@ class LookTest {
         val sample = assertNotNull(readBytes(File(out, "tr-a.png").takeIf { it.exists() }?.path ?: return@runBlocking).toImageBitmap())
         ImageComposeScene(360, 1100, Density(1f)) {
             TadtorTheme(LANG_TH) {
-                Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) {
-                    LookSection(Look(filter = FILTER_VINTAGE, strength = .7f, contrast = .3f, vignette = .4f), sample, {}, {})
+                Column(Modifier.width(360.dp).background(Palette.panel).verticalScroll(rememberScrollState())) {
+                    val look = Look(filter = FILTER_VINTAGE, strength = .7f, contrast = .3f, vignette = .4f)
+                    FilterSection(look, sample, {}, {})
+                    AdjustSection(look, {}, {})
                 }
             }
         }.use { scene ->

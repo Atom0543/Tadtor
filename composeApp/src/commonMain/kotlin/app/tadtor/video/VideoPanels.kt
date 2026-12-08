@@ -38,8 +38,8 @@ import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.style.TextAlign
@@ -157,73 +157,119 @@ fun ProjectPanel(doc: VideoDoc, background: Boolean, onDoc: (VideoDoc) -> Unit) 
     )
 }
 
+/** The tool whose choices the panel shows for the selection; [TOOL_NONE] shows its basics. */
+const val TOOL_NONE = 0
+const val TOOL_SPEED = 1
+const val TOOL_SOUND = 2
+const val TOOL_FILTER = 3
+const val TOOL_ADJUST = 4
+const val TOOL_ANIM = 5
+const val TOOL_LOOP = 6
+const val TOOL_CAMERA = 7
+const val TOOL_KEYS = 8
+const val TOOL_TEXT = 9
+
+/** A tool's name on its button and over its choices. */
+@Composable
+fun toolName(tool: Int): String =
+    if (tool == TOOL_SPEED) tr("ความเร็ว", "Speed")
+    else if (tool == TOOL_SOUND) tr("เสียง", "Sound")
+    else if (tool == TOOL_FILTER) tr("ฟิลเตอร์", "Filters")
+    else if (tool == TOOL_ADJUST) tr("ปรับสี", "Adjust")
+    else if (tool == TOOL_ANIM) tr("ท่าเข้า-ออก", "In & out")
+    else if (tool == TOOL_LOOP) tr("ท่าวนซ้ำ", "Loop")
+    else if (tool == TOOL_CAMERA) tr("กล้องเคลื่อน", "Camera")
+    else if (tool == TOOL_KEYS) tr("คีย์เฟรม", "Keyframes")
+    else if (tool == TOOL_TEXT) tr("แก้ข้อความ", "Text")
+    else tr("ปรับแต่ง", "Adjust")
+
 /**
- * A main-track clip: speed, its own sound, light and colour, and how it moves: in and out, a camera move and keys.
- * It starts at timeline second [start] in a [cw]x[ch] frame; [t] is the playhead, seconds from that start.
+ * A main-track clip's basics: its name and length, how long a still shows, a slide's colour.
+ * The rest (speed, sound, look, motion) are tools of their own.
  */
 @Composable
-fun ClipPanel(
-    clip: VClip,
-    sample: ImageBitmap?,
-    start: Double,
-    t: Double,
-    cw: Int,
-    ch: Int,
-    onPreview: ((VClip) -> VClip) -> Unit,
-    onChange: ((VClip) -> VClip) -> Unit,
-    onSeek: (Double) -> Unit,
-    onDelete: () -> Unit,
-) {
+fun ClipPanel(clip: VClip, onPreview: ((VClip) -> VClip) -> Unit, onChange: ((VClip) -> VClip) -> Unit, onDelete: () -> Unit) {
     Title(clip.name, tr("ยาว ${fmtTime(clip.length)}", "Length ${fmtTime(clip.length)}"))
     if (clip.kind != CLIP_VIDEO) {
         PanelSection(tr("แสดงนาน", "Shows for")) {
             NumberField(tr("วินาที", "Sec"), clip.outS.toFloat(), { v -> onPreview { it.copy(outS = v.toDouble()) } }, { v -> onChange { it.copy(outS = v.toDouble()) } }, Modifier.fillMaxWidth(), suffix = "s", step = .05f, min = .1f, max = 3600f, decimals = 2)
         }
         if (clip.kind == CLIP_COLOR) PanelSection(tr("สีหน้า", "Slide colour")) { ColorRow(clip.color, { c -> onChange { it.copy(color = c) } }) }
-    } else {
-        PanelSection(tr("ความเร็ว", "Speed")) {
-            ChoiceRow("", listOf(tr("คงที่", "Steady"), tr("เส้นโค้ง", "Curve")), if (clip.curved) 1 else 0) { m ->
-                // a new curve starts flat at the clip's speed
-                if (m == 1 && !clip.curved) onChange { c -> c.copy(curve = listOf(0f, .33f, .67f, 1f).map { SpeedPt(it, c.speed) }) }
-                else if (m == 0 && clip.curved) onChange { it.copy(curve = emptyList()) }
-            }
-            Spacer(Modifier.height(8.dp))
-            if (clip.curved) SpeedCurveEditor(clip, onPreview, onChange)
-            else NumberField(tr("เท่า", "×"), clip.speed, { v -> onPreview { it.copy(speed = v) } }, { v -> onChange { it.copy(speed = v) } }, Modifier.fillMaxWidth(), suffix = "×", step = .01f, min = .25f, max = 4f, decimals = 2)
-        }
-        if (clip.hasAudio) {
-            PanelSection(tr("เสียงต้นฉบับ", "Original sound")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    NumberField(tr("ดัง", "Vol"), clip.volume * 100f, { v -> onPreview { it.copy(volume = v / 100f) } }, { v -> onChange { it.copy(volume = v / 100f) } }, Modifier.weight(1f), suffix = "%", min = 0f, max = 400f)
-                    Gap(8)
-                    ToolButton(
-                        if (clip.muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
-                        if (clip.muted) tr("เปิดเสียงต้นฉบับ", "Unmute original") else tr("ปิดเสียงต้นฉบับ", "Mute original"),
-                        { onChange { it.copy(muted = !it.muted) } }, selected = clip.muted,
-                    )
-                }
-            }
-        }
-        if (clip.cutout.isNotEmpty()) {
-            PanelSection(tr("ลบพื้นหลังแล้ว", "Background removed")) {
-                Text(
-                    tr("ถ้ายืดคลิปให้ยาวกว่าตอนลบพื้นหลัง ส่วนที่เกินจะว่าง กดลบพื้นหลังใหม่อีกครั้ง", "If you lengthen the clip past the part that was processed, run background removal again."),
-                    style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
-                )
-                TextButton(onClick = { onChange { it.copy(cutout = "") } }) { Text(tr("ใช้ภาพเดิม", "Use the original picture")) }
-            }
+    }
+    if (clip.cutout.isNotEmpty()) {
+        PanelSection(tr("ลบพื้นหลังแล้ว", "Background removed")) {
+            Text(
+                tr("ถ้ายืดคลิปให้ยาวกว่าตอนลบพื้นหลัง ส่วนที่เกินจะว่าง กดลบพื้นหลังใหม่อีกครั้ง", "If you lengthen the clip past the part that was processed, run background removal again."),
+                style = MaterialTheme.typography.bodySmall, color = Palette.textFaint,
+            )
+            TextButton(onClick = { onChange { it.copy(cutout = "") } }) { Text(tr("ใช้ภาพเดิม", "Use the original picture")) }
         }
     }
-    if (clip.kind != CLIP_COLOR) LookSection(clip.look, sample, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
+    ToolHint()
     PanelDivider()
-    EffectSection(clip.animIn, clip.animOut, clip.animDur, false) { i, o, d -> onChange { it.copy(animIn = i, animOut = o, animDur = d) } }
+    DeleteButton(tr("ลบคลิปนี้", "Delete clip"), onDelete)
+}
+
+/** Where to find the rest: the tools on the bar above the timeline. */
+@Composable
+private fun ToolHint() {
+    Text(
+        tr("ฟิลเตอร์ ปรับสี ท่าเข้า-ออก คีย์เฟรม และเครื่องมืออื่น อยู่ในแถบเครื่องมือเหนือไทม์ไลน์", "Filters, colour, in & out, keys and the other tools are on the bar above the timeline."),
+        style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+}
+
+/** A video clip's speed: steady, or a curve drawn over its length. */
+@Composable
+fun SpeedSection(clip: VClip, onPreview: ((VClip) -> VClip) -> Unit, onChange: ((VClip) -> VClip) -> Unit) {
+    PanelSection(tr("ความเร็ว", "Speed")) {
+        ChoiceRow("", listOf(tr("คงที่", "Steady"), tr("เส้นโค้ง", "Curve")), if (clip.curved) 1 else 0) { m ->
+            // a new curve starts flat at the clip's speed
+            if (m == 1 && !clip.curved) onChange { c -> c.copy(curve = listOf(0f, .33f, .67f, 1f).map { SpeedPt(it, c.speed) }) }
+            else if (m == 0 && clip.curved) onChange { it.copy(curve = emptyList()) }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (clip.curved) SpeedCurveEditor(clip, onPreview, onChange)
+        else NumberField(tr("เท่า", "×"), clip.speed, { v -> onPreview { it.copy(speed = v) } }, { v -> onChange { it.copy(speed = v) } }, Modifier.fillMaxWidth(), suffix = "×", step = .01f, min = .25f, max = 4f, decimals = 2)
+    }
+}
+
+/** How loud a video clip's own sound plays, or none. */
+@Composable
+fun ClipSoundSection(clip: VClip, onPreview: ((VClip) -> VClip) -> Unit, onChange: ((VClip) -> VClip) -> Unit) {
+    PanelSection(tr("เสียงต้นฉบับ", "Original sound")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NumberField(tr("ดัง", "Vol"), clip.volume * 100f, { v -> onPreview { it.copy(volume = v / 100f) } }, { v -> onChange { it.copy(volume = v / 100f) } }, Modifier.weight(1f), suffix = "%", min = 0f, max = 400f)
+            Gap(8)
+            ToolButton(
+                if (clip.muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                if (clip.muted) tr("เปิดเสียงต้นฉบับ", "Unmute original") else tr("ปิดเสียงต้นฉบับ", "Mute original"),
+                { onChange { it.copy(muted = !it.muted) } }, selected = clip.muted,
+            )
+        }
+    }
+}
+
+/** The ready-made camera moves over a main clip, each tile playing its move. */
+@Composable
+fun CameraSection(move: Int, onPick: (Int) -> Unit) {
     PanelSection(tr("กล้องเคลื่อน", "Camera move")) {
-        DemoGrid((0 until MOVE_COUNT).toList(), moveNames(), clip.move, { m -> onChange { it.copy(move = m) } }) { k, s ->
+        DemoGrid((0 until MOVE_COUNT).toList(), moveNames(), move, onPick) { k, s ->
             // the move over three seconds, again and again
             demoMove(k, (s % 3.0 / 3.0).toFloat())
         }
     }
-    // where it sits in the frame, keyed like a picture on top
+}
+
+/**
+ * Where a main clip sits in the frame, keyed like a picture on top. It starts at timeline second [start] in a
+ * [cw]x[ch] frame; [t] is the playhead, seconds from that start.
+ */
+@Composable
+fun ClipKeySections(
+    clip: VClip, start: Double, t: Double, cw: Int, ch: Int,
+    onPreview: ((VClip) -> VClip) -> Unit, onChange: ((VClip) -> VClip) -> Unit, onSeek: (Double) -> Unit,
+) {
     val track = clip.track(start, cw, ch)
     KeySections(track, t, { o -> onPreview { it.fromTrack(o, cw, ch) } }, { o -> onChange { it.fromTrack(o, cw, ch) } }, onSeek, lockable = false)
     if (clip.keys.isNotEmpty()) {
@@ -231,8 +277,6 @@ fun ClipPanel(
             Text(tr("กลับเต็มเฟรม", "Fill the frame again"))
         }
     }
-    PanelDivider()
-    DeleteButton(tr("ลบคลิปนี้", "Delete clip"), onDelete)
 }
 
 /** Look of a text overlay. [onPreview] while typing or dragging, [onChange] for a finished change. */
@@ -416,14 +460,12 @@ fun MotionSection(o: Overlay, onChange: (Overlay) -> Unit) {
     }
 }
 
-/** An overlay: [head] (its own look), then timing, keyframes, transform, easing. [t] is the playhead, seconds from the overlay's start. */
+/** An overlay's basics: [head] (a sticker's colour), when it shows, ungrouping and deleting. Its look and motion are tools of their own. */
 @Composable
 fun OverlayPanel(
     o: Overlay,
-    t: Double,
     onPreview: (Overlay) -> Unit,
     onChange: (Overlay) -> Unit,
-    onSeek: (Double) -> Unit,
     onUngroup: () -> Unit,
     onDelete: () -> Unit,
     head: @Composable () -> Unit,
@@ -437,7 +479,7 @@ fun OverlayPanel(
             NumberField(tr("นาน", "Dur"), o.length.toFloat(), { v -> onPreview(o.copy(length = v.toDouble())) }, { v -> onChange(o.copy(length = v.toDouble())) }, Modifier.weight(1f), suffix = "s", step = .05f, min = .1f, decimals = 2)
         }
     }
-    KeySections(o, t, onPreview, onChange, onSeek, lockable = true)
+    ToolHint()
     PanelDivider()
     if (o.group != null) {
         TextButton(onClick = onUngroup, modifier = Modifier.padding(start = 8.dp, top = 8.dp)) {
@@ -925,11 +967,11 @@ fun TransitionPanel(clip: VClip, real: Double, onPreview: ((VClip) -> VClip) -> 
 }
 
 /**
- * Light and colour of a picture or video: ready-made filters shown on [sample] (its picture, when there is one)
- * with how strong, and the adjustments. [onPreview] while a slider moves, [onChange] once let go.
+ * Ready-made filters of a picture or video, shown on [sample] (its picture, when there is one), with how strong.
+ * [onPreview] while a slider moves, [onChange] once let go.
  */
 @Composable
-fun LookSection(look: Look, sample: ImageBitmap?, onPreview: (Look) -> Unit, onChange: (Look) -> Unit) {
+fun FilterSection(look: Look, sample: ImageBitmap?, onPreview: (Look) -> Unit, onChange: (Look) -> Unit) {
     val names = filterNames()
     PanelSection(tr("ฟิลเตอร์", "Filter")) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -964,6 +1006,11 @@ fun LookSection(look: Look, sample: ImageBitmap?, onPreview: (Look) -> Unit, onC
             LookSlider(tr("ความแรง", "Strength"), look.strength, 0f, 1f, { v -> onPreview(look.copy(strength = v)) }, { v -> onChange(look.copy(strength = v)) })
         }
     }
+}
+
+/** Light and colour of a picture or video, a slider each. [onPreview] while a slider moves, [onChange] once let go. */
+@Composable
+fun AdjustSection(look: Look, onPreview: (Look) -> Unit, onChange: (Look) -> Unit) {
     PanelSection(tr("ปรับแสงและสี", "Light and colour")) {
         val rows = listOf<Triple<String, Float, (Look, Float) -> Look>>(
             Triple(tr("ความสว่าง", "Brightness"), look.brightness) { l, v -> l.copy(brightness = v) },
@@ -981,23 +1028,52 @@ fun LookSection(look: Look, sample: ImageBitmap?, onPreview: (Look) -> Unit, onC
     }
 }
 
-/** One adjustment from [min] (-1 or 0) to 1, shown as -100..100 or 0..100; a double tap on its name puts it back to [reset]. */
+/**
+ * One adjustment from [min] (-1 or 0) to 1, shown as -100..100 or 0..100. The fill runs from the resting point
+ * (the middle for -1..1) to the value, so a glance shows which way and how far it was moved. Drag or tap the
+ * track to set it; a double tap on the name or the track puts it back to [reset].
+ */
 @Composable
 private fun LookSlider(label: String, value: Float, min: Float, reset: Float, onPreview: (Float) -> Unit, onChange: (Float) -> Unit) {
     var moving by remember { mutableStateOf<Float?>(null) }
     val shown = moving ?: value
-    Row(Modifier.fillMaxWidth().height(34.dp), verticalAlignment = Alignment.CenterVertically) {
+    val changed = kotlin.math.abs(shown - reset) > .005f
+    val latest = rememberUpdatedState(onPreview)
+    val done = rememberUpdatedState(onChange)
+    Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            label, style = MaterialTheme.typography.labelMedium, color = Palette.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(82.dp).pointerInput(min) { detectTapGestures(onDoubleTap = { onChange(reset) }) },
+            label, style = MaterialTheme.typography.labelMedium, color = if (changed) Palette.text else Palette.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(86.dp).pointerInput(reset) { detectTapGestures(onDoubleTap = { done.value(reset) }) },
         )
-        Slider(
-            shown, { v -> moving = v; onPreview(v) },
-            Modifier.weight(1f),
-            valueRange = min..1f,
-            onValueChangeFinished = { moving?.let(onChange); moving = null },
-            colors = SliderDefaults.colors(thumbColor = Palette.accent, activeTrackColor = Palette.accent, inactiveTrackColor = Palette.line),
+        Canvas(
+            Modifier.weight(1f).fillMaxHeight()
+                .pointerInput(min, reset) { detectTapGestures(onDoubleTap = { done.value(reset) }, onTap = { p -> done.value(min + (p.x / size.width).coerceIn(0f, 1f) * (1f - min)) }) }
+                .pointerInput(min) {
+                    fun at(x: Float) = min + (x / size.width).coerceIn(0f, 1f) * (1f - min)
+                    detectHorizontalDragGestures(
+                        onDragStart = { p -> moving = at(p.x); latest.value(at(p.x)) },
+                        onDragEnd = { moving?.let { done.value(it) }; moving = null },
+                        onDragCancel = { moving = null },
+                    ) { change, _ -> change.consume(); val v = at(change.position.x); moving = v; latest.value(v) }
+                },
+        ) {
+            val r = 7.dp.toPx()
+            val y = size.height / 2
+            val track = 3.dp.toPx()
+            val left = r
+            val right = size.width - r
+            fun xOf(v: Float) = left + (v - min) / (1f - min) * (right - left)
+            drawLine(Palette.line, Offset(left, y), Offset(right, y), track, StrokeCap.Round)
+            val zero = xOf(if (min < 0f) 0f else min)
+            // the resting point of a two-way adjustment
+            if (min < 0f) drawLine(Palette.textFaint, Offset(zero, y - 5.dp.toPx()), Offset(zero, y + 5.dp.toPx()), 1.5.dp.toPx())
+            val x = xOf(shown)
+            if (kotlin.math.abs(x - zero) > 1f) drawLine(Palette.accent, Offset(zero, y), Offset(x, y), track, StrokeCap.Round)
+            drawCircle(if (moving != null) Palette.accent else Color.White, if (moving != null) r * 1.15f else r, Offset(x, y))
+        }
+        Text(
+            "${(shown * 100).roundToInt()}", style = MaterialTheme.typography.labelMedium, color = if (changed) Palette.accent else Palette.textFaint,
+            modifier = Modifier.width(36.dp), textAlign = TextAlign.End,
         )
-        Text("${(shown * 100).roundToInt()}", style = MaterialTheme.typography.labelMedium, color = Palette.textFaint, modifier = Modifier.width(36.dp), textAlign = TextAlign.End)
     }
 }

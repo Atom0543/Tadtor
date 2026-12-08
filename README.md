@@ -15,13 +15,15 @@ One app for everyday video, audio and picture editing on Windows and Android.
 
 | ระบบ | ไฟล์ | หมายเหตุ |
 |---|---|---|
-| Windows 10/11 (64-bit) | [Tadtor-0.2.24.msi](https://github.com/Atom0543/Tadtor/releases/download/v0.2.24/Tadtor-0.2.24.msi) | ต้องมี FFmpeg (ดูด้านล่าง) |
-| Android 8.0 ขึ้นไป | [Tadtor-0.2.24.apk](https://github.com/Atom0543/Tadtor/releases/download/v0.2.24/Tadtor-0.2.24.apk) | มี FFmpeg ในตัวแล้ว |
+| Windows 10/11 (64-bit) | [Tadtor-0.2.25.exe](https://github.com/Atom0543/Tadtor/releases/download/v0.2.25/Tadtor-0.2.25.exe) | มี FFmpeg ในตัวแล้ว |
+| Android 8.0 ขึ้นไป | [Tadtor-0.2.25.apk](https://github.com/Atom0543/Tadtor/releases/download/v0.2.25/Tadtor-0.2.25.apk) | มี FFmpeg ในตัวแล้ว |
 
 ### ติดตั้งบน Windows
 
-1. ติดตั้ง FFmpeg: เปิด PowerShell แล้วพิมพ์ `winget install ffmpeg` (แอปจะหา FFmpeg ให้เอง หรือชี้ที่อยู่ได้ในหน้าตั้งค่า)
-2. ดาวน์โหลดไฟล์ `.msi` แล้วดับเบิลคลิกเพื่อติดตั้ง
+1. ดาวน์โหลดไฟล์ `.exe` แล้วดับเบิลคลิกเพื่อติดตั้ง ไม่ต้องลงอะไรเพิ่ม FFmpeg มากับแอปแล้ว
+2. ถ้า Windows ขึ้นหน้าจอสีน้ำเงิน "Windows protected your PC" ให้กด "More info" แล้ว "Run anyway" (ตัวติดตั้งยังไม่ได้เซ็นชื่อดิจิทัล)
+
+เครื่องมือลบพื้นหลังด้วย AI ไม่ได้รวมอยู่ในตัวติดตั้ง แอปจะดาวน์โหลดโมเดล (ประมาณ 180 MB) ให้ครั้งแรกที่กด "ลบพื้นหลัง"
 
 ### ติดตั้งบน Android
 
@@ -44,6 +46,6 @@ One app for everyday video, audio and picture editing on Windows and Android.
 ต้องใช้ JDK 17
 
 ```
-./gradlew packageMsi      # Windows installer
+./gradlew packageExe      # Windows installer (bundles the ffmpeg.exe winget installed, or -PffmpegExe=path)
 ./gradlew assembleDebug   # Android APK
 ```

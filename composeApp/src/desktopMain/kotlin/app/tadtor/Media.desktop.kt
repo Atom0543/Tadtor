@@ -16,6 +16,8 @@ actual fun findFfmpeg(custom: String): String? {
     val local = System.getenv("LOCALAPPDATA") ?: ""
     val candidates = mutableListOf<String>()
     if (custom.isNotBlank()) candidates += custom.trim().trim('"')
+    // the one that comes with the installed app
+    System.getProperty("compose.application.resources.dir")?.let { candidates += File(it, "ffmpeg.exe").path }
     candidates += "ffmpeg"
     // winget adds ffmpeg to PATH only for programs started after the install, so look where it puts it too
     candidates += File(local, "Microsoft/WinGet/Links/ffmpeg.exe").path

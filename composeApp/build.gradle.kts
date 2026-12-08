@@ -56,12 +56,30 @@ android {
         applicationId = "app.tadtor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 224
-        versionName = "0.2.24"
+        versionCode = 225
+        versionName = "0.2.25"
     }
     // ffmpeg is run as a program from the native library folder, so the libraries must be unpacked there on install
     packaging { jniLibs { useLegacyPackaging = true } }
 }
+
+// The Windows app carries its own ffmpeg: the one -PffmpegExe=... points to, else the one winget installed on this
+// computer (Gyan.FFmpeg). Its licence and read-me (with where its source is) go along with it.
+val ffmpegBundle = layout.buildDirectory.dir("ffmpeg-bundle")
+val ffmpegExe: File? = (findProperty("ffmpegExe") as String?)?.let { file(it) }
+    ?: File(System.getenv("LOCALAPPDATA") ?: "", "Microsoft/WinGet/Packages").listFiles { f -> f.name.startsWith("Gyan.FFmpeg") }
+        ?.firstNotNullOfOrNull { pkg -> pkg.walk().maxDepth(4).firstOrNull { it.name == "ffmpeg.exe" } }
+val bundleFfmpeg by tasks.registering(Copy::class) {
+    doFirst { if (ffmpegExe?.isFile != true) throw GradleException("No ffmpeg.exe to bundle: install it with winget install ffmpeg, or pass -PffmpegExe=path") }
+    into(ffmpegBundle.map { it.dir("windows") })
+    ffmpegExe?.let { exe ->
+        from(exe)
+        val home = exe.parentFile.parentFile
+        from(File(home, "LICENSE")) { rename { "ffmpeg-LICENSE.txt" } }
+        from(File(home, "README.txt")) { rename { "ffmpeg-README.txt" } }
+    }
+}
+tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(bundleFfmpeg) }
 
 compose.desktop {
     application {
@@ -71,8 +89,10 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Tadtor"
-            packageVersion = "0.2.24"
+            packageVersion = "0.2.25"
             modules("java.instrument", "jdk.unsupported", "jdk.httpserver")
+            // ffmpeg rides along in the app folder, so nothing else needs installing (see bundleFfmpeg)
+            appResourcesRootDir.set(ffmpegBundle)
             windows {
                 menu = true
                 shortcut = true

@@ -5,3 +5,10 @@ The logos themselves are trademarks of their owners; use them according to each 
 
 Symbols (composeResources/files/stickers/ms_*.svg): Material Symbols by Google,
 https://github.com/google/material-design-icons, Apache License 2.0.
+
+FFmpeg bundled with Tadtor
+
+Windows: ffmpeg.exe in the app folder is the "full_build" from https://www.gyan.dev/ffmpeg/builds/ (FFmpeg,
+https://ffmpeg.org), licensed under the GNU GPL version 3; its licence and read-me (with where the source is)
+sit beside it as ffmpeg-LICENSE.txt and ffmpeg-README.txt.
+Android: libffmpeg.so is FFmpeg built for Android (see android-ffmpeg/), licensed under the GNU GPL version 3.

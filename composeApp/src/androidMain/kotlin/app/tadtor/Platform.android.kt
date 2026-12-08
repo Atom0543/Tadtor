@@ -14,6 +14,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.PathParser
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -173,9 +174,58 @@ actual fun svgToPng(svg: ByteArray, side: Int): ByteArray? = runCatching {
 }.getOrNull()
 
 /** Cutting out the subject needs the ONNX model runner, which is not on Android yet. */
-actual fun removeBackground(image: ImageBitmap, model: String): ImageBitmap? = null
+private var cutoutSession: Pair<String, ai.onnxruntime.OrtSession>? = null
 
-actual fun releaseCutout() {}
+/** Cuts the subject out with the ISNet model, as on Windows: the model sees a 1024x1024 copy and gives a mask. */
+actual fun removeBackground(image: ImageBitmap, model: String): ImageBitmap? = runCatching {
+    val env = ai.onnxruntime.OrtEnvironment.getEnvironment()
+    val session = cutoutSession?.takeIf { it.first == model }?.second
+        ?: env.createSession(model, ai.onnxruntime.OrtSession.SessionOptions()).also { cutoutSession = model to it }
+    val side = 1024
+    val src = image.asAndroidBitmap()
+    val small = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+    Canvas(small).apply {
+        drawColor(Color.WHITE)
+        drawBitmap(src, Rect(0, 0, src.width, src.height), Rect(0, 0, side, side), Paint(Paint.FILTER_BITMAP_FLAG))
+    }
+    val n = side * side
+    val px = IntArray(n).also { small.getPixels(it, 0, side, 0, 0, side, side) }
+    small.recycle()
+    // colours shifted by the ImageNet means, one plane per channel
+    val input = java.nio.FloatBuffer.allocate(3 * n)
+    for (i in 0 until n) {
+        val c = px[i]
+        input.put(i, ((c shr 16) and 0xFF) / 255f - .485f)
+        input.put(n + i, ((c shr 8) and 0xFF) / 255f - .456f)
+        input.put(2 * n + i, (c and 0xFF) / 255f - .406f)
+    }
+    val tensor = ai.onnxruntime.OnnxTensor.createTensor(env, input, longArrayOf(1, 3, side.toLong(), side.toLong()))
+    val mask = tensor.use {
+        session.run(mapOf(session.inputNames.first() to it)).use { r -> (r.get(0) as ai.onnxruntime.OnnxTensor).floatBuffer }
+    }
+    var lo = Float.MAX_VALUE
+    var hi = -Float.MAX_VALUE
+    for (i in 0 until n) { val v = mask.get(i); if (v < lo) lo = v; if (v > hi) hi = v }
+    val range = maxOf(hi - lo, 1e-6f)
+    for (i in 0 until n) px[i] = (((mask.get(i) - lo) / range * 255f).toInt().coerceIn(0, 255)) shl 24
+    val maskBmp = Bitmap.createBitmap(px, side, side, Bitmap.Config.ARGB_8888)
+    // the mask, stretched back to the picture's size, becomes its transparency
+    val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+    Canvas(out).apply {
+        drawBitmap(src, 0f, 0f, null)
+        drawBitmap(maskBmp, Rect(0, 0, side, side), Rect(0, 0, src.width, src.height), Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+        })
+    }
+    maskBmp.recycle()
+    out.asImageBitmap()
+}.getOrNull()
+
+/** Unloads the model (a few hundred MB) once a cut-out job is done. */
+actual fun releaseCutout() {
+    cutoutSession?.second?.close()
+    cutoutSession = null
+}
 
 actual fun releaseFrame(frame: ImageBitmap) {
     frame.asAndroidBitmap().recycle()

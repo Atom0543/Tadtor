@@ -101,6 +101,7 @@ import app.tadtor.NumberField
 import app.tadtor.KeyColor
 import app.tadtor.Palette
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -168,6 +169,7 @@ const val TOOL_LOOP = 6
 const val TOOL_CAMERA = 7
 const val TOOL_KEYS = 8
 const val TOOL_TEXT = 9
+const val TOOL_CHROMA = 10
 
 /** A tool's name on its button and over its choices. */
 @Composable
@@ -181,6 +183,7 @@ fun toolName(tool: Int): String =
     else if (tool == TOOL_CAMERA) tr("กล้องเคลื่อน", "Camera")
     else if (tool == TOOL_KEYS) tr("คีย์เฟรม", "Keyframes")
     else if (tool == TOOL_TEXT) tr("แก้ข้อความ", "Text")
+    else if (tool == TOOL_CHROMA) tr("โครมาคีย์", "Chroma key")
     else tr("ปรับแต่ง", "Adjust")
 
 /**
@@ -1006,6 +1009,79 @@ fun FilterSection(look: Look, sample: ImageBitmap?, onPreview: (Look) -> Unit, o
             LookSlider(tr("ความแรง", "Strength"), look.strength, 0f, 1f, { v -> onPreview(look.copy(strength = v)) }, { v -> onChange(look.copy(strength = v)) })
         }
     }
+}
+
+/**
+ * Chroma key: the colour of a green (or blue, or any) backdrop taken out. [sample] (the picture, when there is
+ * one) shows the result over a checkerboard, and a tap on it takes the colour there.
+ */
+@Composable
+fun ChromaSection(look: Look, sample: ImageBitmap?, onPreview: (Look) -> Unit, onChange: (Look) -> Unit) {
+    val mode = if (look.keyColor == 0L) 0 else if (look.keyColor == KEY_GREEN) 1 else if (look.keyColor == KEY_BLUE) 2 else 3
+    PanelSection(tr("สีฉากหลังที่จะลบ", "Backdrop colour to take out")) {
+        Chips(listOf(tr("ปิด", "Off"), tr("ฉากเขียว", "Green"), tr("ฉากน้ำเงิน", "Blue"), tr("เลือกจากภาพ", "From picture")), mode) { m ->
+            // turning it off puts the range and edge back too, so the clip is plain again
+            if (m == 0) onChange(look.copy(keyColor = 0L, keyRange = KEY_RANGE, keySoft = KEY_SOFT))
+            else if (m == 1) onChange(look.copy(keyColor = KEY_GREEN))
+            else if (m == 2) onChange(look.copy(keyColor = KEY_BLUE))
+            else if (mode == 0) onChange(look.copy(keyColor = KEY_GREEN))
+        }
+        if (sample != null) {
+            Spacer(Modifier.height(10.dp))
+            Canvas(
+                Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(8.dp))
+                    .pointerInput(sample, look) {
+                        detectTapGestures { p ->
+                            val s = min(size.width.toFloat() / sample.width, size.height.toFloat() / sample.height)
+                            val x = ((p.x - (size.width - sample.width * s) / 2) / s).roundToInt()
+                            val y = ((p.y - (size.height - sample.height * s) / 2) / s).roundToInt()
+                            if (x >= 0 && y >= 0 && x < sample.width && y < sample.height) onChange(look.copy(keyColor = averageAt(sample, x, y)))
+                        }
+                    },
+            ) {
+                // a checkerboard shows where it went clear
+                val cell = 8.dp.toPx()
+                for (i in 0..(size.width / cell).toInt()) for (j in 0..(size.height / cell).toInt()) {
+                    drawRect(if ((i + j) % 2 == 0) Color(0xFF3A3D44) else Color(0xFF2A2C31), Offset(i * cell, j * cell), Size(cell, cell))
+                }
+                drawFitted(sample, size.width, size.height, look)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (look.keyColor != 0L) {
+                    Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(Color(look.keyColor)).border(1.dp, Palette.line, RoundedCornerShape(4.dp)))
+                    Gap(8)
+                }
+                Text(tr("แตะภาพตรงฉากหลังเพื่อเลือกสีที่จะลบ", "Tap the backdrop in the picture to take its colour"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+            }
+        }
+    }
+    if (look.keyColor != 0L) {
+        PanelSection(tr("ความละเอียด", "Fine-tuning")) {
+            LookSlider(tr("ช่วงสี", "Range"), look.keyRange, 0f, KEY_RANGE, { v -> onPreview(look.copy(keyRange = v)) }, { v -> onChange(look.copy(keyRange = v)) })
+            LookSlider(tr("ขอบนุ่ม", "Soft edge"), look.keySoft, 0f, KEY_SOFT, { v -> onPreview(look.copy(keySoft = v)) }, { v -> onChange(look.copy(keySoft = v)) })
+            Text(
+                tr("ฉากหลังยังเหลือ: เพิ่มช่วงสี · ตัวคนหายไปด้วย: ลดช่วงสี", "Backdrop still showing: more range · the subject going too: less range"),
+                style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
+
+/** The average colour of the few pixels round [x],[y] of [img], so one odd pixel doesn't decide it. */
+private fun averageAt(img: ImageBitmap, x: Int, y: Int): Long {
+    val x0 = (x - 2).coerceAtLeast(0)
+    val y0 = (y - 2).coerceAtLeast(0)
+    val w = minOf(5, img.width - x0)
+    val h = minOf(5, img.height - y0)
+    val px = IntArray(w * h)
+    img.readPixels(px, x0, y0, w, h)
+    var r = 0
+    var g = 0
+    var b = 0
+    for (c in px) { r += (c shr 16) and 0xFF; g += (c shr 8) and 0xFF; b += c and 0xFF }
+    val n = px.size.coerceAtLeast(1)
+    return 0xFF000000L or ((r / n).toLong() shl 16) or ((g / n).toLong() shl 8) or (b / n).toLong()
 }
 
 /** Light and colour of a picture or video, a slider each. [onPreview] while a slider moves, [onChange] once let go. */

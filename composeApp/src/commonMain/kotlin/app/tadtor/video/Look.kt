@@ -55,11 +55,63 @@ data class Look(
     val hue: Float = 0f,
     val fade: Float = 0f,
     val vignette: Float = 0f,
+    // chroma key: the colour taken out (ARGB, 0 none), how far round it counts as that colour, and how soft the edge is
+    val keyColor: Long = 0L,
+    val keyRange: Float = KEY_RANGE,
+    val keySoft: Float = KEY_SOFT,
     // while a rainbow plays: the colour (0..360 round the wheel) it is washed in, multiplied over it; -1 none
     @Transient val wash: Float = -1f,
 ) {
     val plain get() = this == PLAIN_LOOK
 }
+
+const val KEY_RANGE = .3f
+const val KEY_SOFT = .12f
+
+/** The usual backdrops: a green screen and a blue screen. */
+const val KEY_GREEN = 0xFF00B140
+const val KEY_BLUE = 0xFF0047BB
+
+/**
+ * Takes [look]'s key colour out of [px] (ARGB, straight alpha) in place. Colours are compared by hue and
+ * saturation only (the U and V of YUV), so shadows on a green screen still count as green; within [Look.keyRange]
+ * a pixel goes clear, over the next [Look.keySoft] it fades in, and what is left near the key loses its green
+ * (or blue) cast. Brightness plays no part, so greys, black and white never go.
+ */
+fun keyPixels(px: IntArray, look: Look) {
+    val k = look.keyColor.toInt()
+    val kr = (k shr 16) and 0xFF
+    val kg = (k shr 8) and 0xFF
+    val kb = k and 0xFF
+    val ku = -.169f * kr - .331f * kg + .5f * kb
+    val kv = .5f * kr - .419f * kg - .081f * kb
+    // the channel the backdrop is made of, held down to the others where it shows through (spill)
+    val dom = if (kg >= kr && kg >= kb) 1 else if (kb >= kr) 2 else 0
+    val lo = look.keyRange * 180f
+    val hi = lo + look.keySoft * 180f
+    for (i in px.indices) {
+        val c = px[i]
+        val a = (c ushr 24) and 0xFF
+        if (a == 0) continue
+        var r = (c shr 16) and 0xFF
+        var g = (c shr 8) and 0xFF
+        var b = c and 0xFF
+        val u = -.169f * r - .331f * g + .5f * b
+        val v = .5f * r - .419f * g - .081f * b
+        val du = u - ku
+        val dv = v - kv
+        val d = kotlin.math.sqrt(du * du + dv * dv)
+        val f = if (d <= lo) 0f else if (d >= hi) 1f else (d - lo) / (hi - lo)
+        if (f <= 0f) { px[i] = 0; continue }
+        if (d < hi + 40f) {
+            if (dom == 1) g = minOf(g, maxOf(r, b)) else if (dom == 2) b = minOf(b, maxOf(r, g)) else r = minOf(r, maxOf(g, b))
+        }
+        px[i] = ((a * f).toInt() shl 24) or (r shl 16) or (g shl 8) or b
+    }
+}
+
+/** [img] with [look]'s key colour taken out, worked out once per picture and kept for a little while. */
+internal expect fun chromaKeyed(img: ImageBitmap, look: Look): ImageBitmap
 
 val PLAIN_LOOK = Look()
 
@@ -142,7 +194,7 @@ private fun filterMatrix(f: Int): M =
 
 /** The colour part of [this] look (the filter first, then the adjustments), or null when it changes no colour. */
 fun Look.colorFilter(): ColorFilter? {
-    if (copy(vignette = 0f).plain) return null
+    if (copy(vignette = 0f, keyColor = 0L, keyRange = KEY_RANGE, keySoft = KEY_SOFT).plain) return null
     var m = filterMatrix(filter).toward(strength)
     if (exposure != 0f) m = exposure(exposure) * m
     if (brightness != 0f) m = brightness(brightness) * m
@@ -165,7 +217,8 @@ private fun vignetteBrush(rect: Rect, amount: Float) = Brush.radialGradient(
 )
 
 /** Picture [img] drawn into [dst] (at [alpha]) with look [look]: its colours changed and its edges darkened where it has any. */
-fun DrawScope.drawLooked(img: ImageBitmap, dstOffset: IntOffset, dstSize: IntSize, alpha: Float, look: Look) {
+fun DrawScope.drawLooked(source: ImageBitmap, dstOffset: IntOffset, dstSize: IntSize, alpha: Float, look: Look) {
+    val img = if (look.keyColor != 0L) chromaKeyed(source, look) else source
     val cf = look.colorFilter()
     if (look.vignette <= 0f) {
         drawImage(img, IntOffset.Zero, IntSize(img.width, img.height), dstOffset, dstSize, alpha = alpha, colorFilter = cf)

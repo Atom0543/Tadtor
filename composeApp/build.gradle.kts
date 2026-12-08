@@ -45,6 +45,8 @@ kotlin {
         androidMain.dependencies {
             implementation("androidx.activity:activity-compose:1.9.3")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+            // background removal on the phone, the same model as on Windows
+            implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
         }
     }
 }
@@ -56,8 +58,10 @@ android {
         applicationId = "app.tadtor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 225
-        versionName = "0.2.25"
+        // the bundled ffmpeg is built for 64-bit ARM only, so the AI runtime ships just that too
+        ndk { abiFilters += "arm64-v8a" }
+        versionCode = 226
+        versionName = "0.2.26"
     }
     // ffmpeg is run as a program from the native library folder, so the libraries must be unpacked there on install
     packaging { jniLibs { useLegacyPackaging = true } }
@@ -89,7 +93,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Tadtor"
-            packageVersion = "0.2.25"
+            packageVersion = "0.2.26"
             modules("java.instrument", "jdk.unsupported", "jdk.httpserver")
             // ffmpeg rides along in the app folder, so nothing else needs installing (see bundleFfmpeg)
             appResourcesRootDir.set(ffmpegBundle)

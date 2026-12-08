@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.AutoAwesomeMotion
 import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.Loop
+import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.outlined.PhotoFilter
 import androidx.compose.material.icons.outlined.Speed
@@ -1150,6 +1151,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             else if (tool == TOOL_SOUND) ClipSoundSection(selClip, onPreview, onChange)
             else if (tool == TOOL_FILTER) FilterSection(selClip.look, sample, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
             else if (tool == TOOL_ADJUST) AdjustSection(selClip.look, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
+            else if (tool == TOOL_CHROMA) ChromaSection(selClip.look, sample, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
             else if (tool == TOOL_ANIM) EffectSection(selClip.animIn, selClip.animOut, selClip.animDur, false) { i, o, d -> onChange { it.copy(animIn = i, animOut = o, animDur = d) } }
             else if (tool == TOOL_CAMERA) CameraSection(selClip.move) { m -> onChange { it.copy(move = m) } }
             else if (tool == TOOL_KEYS) ClipKeySections(selClip, clipStart, playhead - clipStart, cw, ch, onPreview, onChange, ::seek)
@@ -1169,6 +1171,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             }
             else if (tool == TOOL_FILTER) FilterSection(over.look, sample, { l -> previewO(over.copy(look = l)) }, { l -> setO(over.copy(look = l)) })
             else if (tool == TOOL_ADJUST) AdjustSection(over.look, { l -> previewO(over.copy(look = l)) }, { l -> setO(over.copy(look = l)) })
+            else if (tool == TOOL_CHROMA) ChromaSection(over.look, sample, { l -> previewO(over.copy(look = l)) }, { l -> setO(over.copy(look = l)) })
             else if (tool == TOOL_ANIM) EffectSection(over.animIn, over.animOut, over.animDur, over.kind == OV_TEXT) { i, o, d -> setO(over.copy(animIn = i, animOut = o, animDur = d)) }
             else if (tool == TOOL_LOOP) MotionSection(over, setO)
             else if (tool == TOOL_KEYS) KeySections(over, playhead - over.at, previewO, setO, ::seek, lockable = true)
@@ -1680,11 +1683,11 @@ private fun Divider() = Box(Modifier.padding(horizontal = 8.dp).width(1.dp).heig
 private fun toolsFor(clip: VClip?, over: Overlay?): List<Int> =
     if (clip != null) {
         (if (clip.kind == CLIP_VIDEO) listOf(TOOL_SPEED) + (if (clip.hasAudio) listOf(TOOL_SOUND) else emptyList()) else emptyList()) +
-            (if (clip.kind != CLIP_COLOR) listOf(TOOL_FILTER, TOOL_ADJUST) else emptyList()) +
+            (if (clip.kind != CLIP_COLOR) listOf(TOOL_FILTER, TOOL_ADJUST, TOOL_CHROMA) else emptyList()) +
             listOf(TOOL_ANIM, TOOL_CAMERA, TOOL_KEYS)
     } else if (over != null) {
         (if (over.kind == OV_TEXT) listOf(TOOL_TEXT) else emptyList()) +
-            (if (over.kind == OV_PICTURE || over.kind == OV_VIDEO) listOf(TOOL_FILTER, TOOL_ADJUST) else emptyList()) +
+            (if (over.kind == OV_PICTURE || over.kind == OV_VIDEO) listOf(TOOL_FILTER, TOOL_ADJUST, TOOL_CHROMA) else emptyList()) +
             listOf(TOOL_ANIM, TOOL_LOOP, TOOL_KEYS)
     } else emptyList()
 
@@ -1697,4 +1700,5 @@ private fun toolIcon(tool: Int): ImageVector =
     else if (tool == TOOL_LOOP) Icons.Outlined.Loop
     else if (tool == TOOL_CAMERA) Icons.Outlined.Videocam
     else if (tool == TOOL_KEYS) Icons.Outlined.OpenWith
+    else if (tool == TOOL_CHROMA) Icons.Outlined.Colorize
     else Icons.Outlined.TextFields

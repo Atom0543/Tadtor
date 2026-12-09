@@ -15,8 +15,8 @@ One app for everyday video, audio and picture editing on Windows and Android.
 
 | ระบบ | ไฟล์ | หมายเหตุ |
 |---|---|---|
-| Windows 10/11 (64-bit) | [Tadtor-0.2.26.exe](https://github.com/Atom0543/Tadtor/releases/download/v0.2.26/Tadtor-0.2.26.exe) | มี FFmpeg ในตัวแล้ว |
-| Android 8.0 ขึ้นไป | [Tadtor-0.2.26.apk](https://github.com/Atom0543/Tadtor/releases/download/v0.2.26/Tadtor-0.2.26.apk) | มี FFmpeg ในตัวแล้ว |
+| Windows 10/11 (64-bit) | [Tadtor-0.2.27.exe](https://github.com/Atom0543/Tadtor/releases/download/v0.2.27/Tadtor-0.2.27.exe) | มี FFmpeg ในตัวแล้ว |
+| Android 8.0 ขึ้นไป | [Tadtor-0.2.27.apk](https://github.com/Atom0543/Tadtor/releases/download/v0.2.27/Tadtor-0.2.27.apk) | มี FFmpeg ในตัวแล้ว |
 
 ### ติดตั้งบน Windows
 

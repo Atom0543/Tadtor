@@ -40,6 +40,10 @@ import androidx.compose.ui.unit.dp
 import app.tadtor.cover.CoverTool
 import app.tadtor.image.ImageEditor
 import app.tadtor.audio.AudioEditor
+import app.tadtor.audio.NewAudioDialog
+import app.tadtor.audio.createSimpleAudio
+import app.tadtor.audio.soundExts
+import kotlinx.coroutines.Job
 import app.tadtor.video.NewVideoDialog
 import app.tadtor.video.VideoEditor
 import app.tadtor.video.Agent
@@ -78,6 +82,8 @@ fun App() {
     var current by remember { mutableStateOf<ProjectMeta?>(null) }
     var ffmpeg by remember { mutableStateOf<String?>(null) }
     var newVideo by remember { mutableStateOf(false) }
+    var newAudio by remember { mutableStateOf(false) }
+    var pickJob by remember { mutableStateOf<Job?>(null) }
     var startFiles by remember { mutableStateOf(emptyList<String>()) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { Fonts.install() }; Stickers.load() } }
@@ -100,7 +106,7 @@ fun App() {
                 FfmpegMissing(onSettings = { screen = SCREEN_SETTINGS })
             }
         } else if (screen == SCREEN_PROJECT && open != null && open.type == TYPE_AUDIO) {
-            AudioEditor(open, onBack = home, onRename = { current = Store.rename(open, it) })
+            AudioEditor(open, startFiles, onBack = home, onRename = { current = Store.rename(open, it) })
         } else if (screen == SCREEN_PROJECT && open != null) {
             VideoEditor(open, startFiles, onBack = home, onRename = { current = Store.rename(open, it) })
         } else if (screen == SCREEN_COVER) {
@@ -114,6 +120,7 @@ fun App() {
                 onCreate = { type ->
                     val n = projects.count { it.type == type } + 1
                     if (type == TYPE_VIDEO) newVideo = true
+                    else if (type == TYPE_AUDIO) newAudio = true
                     else { current = Store.createProject(type, "${names[type]} $n"); screen = SCREEN_PROJECT }
                 },
                 onOpen = { current = it; screen = SCREEN_PROJECT },
@@ -136,7 +143,7 @@ fun App() {
                 },
                 onFiles = { (aspect, rw, rh) ->
                     newVideo = false
-                    scope.launch {
+                    pickJob = scope.launch {
                         val files = pickFiles(title, videoExts, multiple = true)
                         if (files.isEmpty()) return@launch
                         current = createVideoProject("${names[TYPE_VIDEO]} $n", aspect, rw, rh)
@@ -145,6 +152,34 @@ fun App() {
                     }
                 },
             )
+        }
+        if (newAudio) {
+            val title = tr("เลือกเพลงที่จะตัด", "Choose a song to trim")
+            val n = projects.count { it.type == TYPE_AUDIO } + 1
+            NewAudioDialog(
+                onClose = { newAudio = false },
+                // the song first: a project is made only once one is picked, named after it
+                onSimple = {
+                    newAudio = false
+                    pickJob = scope.launch {
+                        val files = pickFiles(title, soundExts, multiple = false)
+                        if (files.isEmpty()) return@launch
+                        current = createSimpleAudio(files[0].substringAfterLast('\\').substringAfterLast('/').substringBeforeLast('.'))
+                        startFiles = files
+                        screen = SCREEN_PROJECT
+                    }
+                },
+                onAdvanced = {
+                    newAudio = false
+                    current = Store.createProject(TYPE_AUDIO, "${names[TYPE_AUDIO]} $n")
+                    startFiles = emptyList()
+                    screen = SCREEN_PROJECT
+                },
+            )
+        }
+        // the phone copying what was picked for a new project, before it opens
+        if (screen == SCREEN_HOME && pickProgress >= 0f) {
+            BusyDialog(tr("กำลังคัดลอกไฟล์… ${(pickProgress * 100).toInt()}%", "Copying the file… ${(pickProgress * 100).toInt()}%"), pickProgress) { pickJob?.cancel() }
         }
     } }
 }

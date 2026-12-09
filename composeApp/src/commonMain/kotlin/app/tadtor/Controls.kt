@@ -124,11 +124,11 @@ fun PanelSection(title: String, content: @Composable () -> Unit) {
 @Composable
 fun PanelDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
 
-/** Small square icon button for tool bars; [selected] shows it as switched on. */
+/** Small square icon button for tool bars; [selected] shows it as switched on. [size] in dp: bigger where a finger has to hit it. */
 @Composable
-fun ToolButton(icon: ImageVector, description: String, onClick: () -> Unit, enabled: Boolean = true, selected: Boolean = false) {
+fun ToolButton(icon: ImageVector, description: String, onClick: () -> Unit, enabled: Boolean = true, selected: Boolean = false, size: Int = 34) {
     Box(
-        Modifier.size(34.dp).clip(RoundedCornerShape(7.dp))
+        Modifier.size(size.dp).clip(RoundedCornerShape(7.dp))
             .background(if (selected) Palette.accent.copy(alpha = .16f) else Palette.ground.copy(alpha = 0f))
             .clickable(enabled = enabled, onClickLabel = description, onClick = onClick),
         contentAlignment = Alignment.Center,

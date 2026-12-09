@@ -92,6 +92,39 @@ class TLane(
 /** A join between two blocks at timeline second [at], selectable as [id]; [on] when something is set there (a transition). */
 class TJoin(val id: String, val at: Double, val on: Boolean)
 
+/** How far a [Timeline] is zoomed and scrolled, so buttons beside it can [zoom] and [fit]. */
+class TimelineView {
+    // pixels per second (0 until the timeline is first laid out), and the scroll in pixels
+    internal var pps by mutableStateOf(0f)
+    internal var scrollX by mutableStateOf(0f)
+    internal var scrollY by mutableStateOf(0f)
+    // pixels of the time area beside the row labels (known once laid out), and the screen density
+    var width by mutableStateOf(0f)
+        internal set
+    internal var density = 1f
+
+    internal fun limit(v: Float) = v.coerceIn(MIN_PPS * density, MAX_PPS * density)
+
+    /** Zooms by [factor] (above 1 closer), keeping timeline second [at] where it is on screen. */
+    fun zoom(factor: Float, at: Double) {
+        if (pps <= 0f) return
+        val x = (at * pps).toFloat() - scrollX
+        pps = limit(pps * factor)
+        scrollX = max(0f, (at * pps).toFloat() - x)
+    }
+
+    /** Zooms so [length] seconds fill the view, from the start. */
+    fun fit(length: Double) {
+        if (width <= 0f || length <= 0) return
+        pps = limit(width * .95f / length.toFloat())
+        scrollX = 0f
+    }
+}
+
+// zoom limits in pixels per second at density 1: far enough out to see a long recording whole, close enough for a tenth of a second
+private const val MIN_PPS = .05f
+private const val MAX_PPS = 600f
+
 private const val ACT_NONE = 0
 private const val ACT_SEEK = 1
 private const val ACT_MOVE = 2
@@ -109,7 +142,7 @@ fun fmtTime(t: Double): String {
 /** Keyframe diamonds on the timeline (the one under the playhead takes the accent colour). */
 val KeyColor = Color(0xFFFFD45E)
 
-private val steps = doubleArrayOf(.1, .2, .5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0)
+private val steps = doubleArrayOf(.1, .2, .5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0)
 
 /**
  * Lanes of blocks over a time ruler, with a playhead. Drag a block to move it, its edges to trim it,
@@ -125,6 +158,7 @@ fun Timeline(
     playhead: Double,
     selected: Set<String>,
     probe: TimelineProbe? = null,
+    view: TimelineView? = null,
     modifier: Modifier,
     onSeek: (Double) -> Unit,
     onSelect: (id: String?, additive: Boolean) -> Unit,
@@ -133,9 +167,12 @@ fun Timeline(
     onTrim: (id: String, dLeft: Double, dRight: Double, commit: Boolean) -> Unit,
 ) {
     val dens = androidx.compose.ui.platform.LocalDensity.current.density
-    var pps by remember { mutableStateOf(60f * dens) }
-    var scrollX by remember { mutableStateOf(0f) }
-    var scrollY by remember { mutableStateOf(0f) }
+    val v = view ?: remember { TimelineView() }
+    v.density = dens
+    if (v.pps <= 0f) v.pps = 60f * dens
+    var pps by v::pps
+    var scrollX by v::scrollX
+    var scrollY by v::scrollY
     // the block being reordered and the timeline second under the pointer
     var ghost by remember { mutableStateOf<Pair<String, Double>?>(null) }
     var hoverHead by remember { mutableStateOf(false) }
@@ -148,6 +185,7 @@ fun Timeline(
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier.background(Palette.panel).clipToBounds()) {
         val labelW = with(androidx.compose.ui.platform.LocalDensity.current) { 76.dp.toPx() }
+        v.width = constraints.maxWidth - labelW
         val rulerH = with(androidx.compose.ui.platform.LocalDensity.current) { 26.dp.toPx() }
         val edge = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toPx() }
         val addTile = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.toPx() }
@@ -187,7 +225,7 @@ fun Timeline(
                             val d = ch.scrollDelta
                             if (ev.keyboardModifiers.isCtrlPressed) {
                                 val t = tOf(ch.position.x)
-                                pps = (pps * if (d.y < 0) 1.2f else 1 / 1.2f).coerceIn(4f * dens, 600f * dens)
+                                pps = v.limit(pps * if (d.y < 0) 1.2f else 1 / 1.2f)
                                 scrollX = max(0f, (t * pps).toFloat() - (ch.position.x - labelW))
                             } else if (abs(d.x) > abs(d.y)) {
                                 // a trackpad or tilting wheel going sideways
@@ -292,7 +330,7 @@ fun Timeline(
                                     val span0 = abs(a.previousPosition.x - b.previousPosition.x)
                                     val mid = (a.position.x + b.position.x) / 2
                                     val at = tOf((a.previousPosition.x + b.previousPosition.x) / 2)
-                                    if (span0 > 10f) pps = (pps * span / span0).coerceIn(4f * dens, 600f * dens)
+                                    if (span0 > 10f) pps = v.limit(pps * span / span0)
                                     scrollX = max(0f, (at * pps).toFloat() - (mid - labelW))
                                     down.forEach { it.consume() }
                                     continue
@@ -368,7 +406,7 @@ fun Timeline(
             val textStyle = TextStyle(color = Palette.textDim, fontSize = 11.sp)
             // ruler
             drawRect(Palette.ground, Offset(0f, 0f), Size(size.width, rulerH))
-            val step = steps.firstOrNull { it * pps >= 70.dp.toPx() } ?: 600.0
+            val step = steps.firstOrNull { it * pps >= 70.dp.toPx() } ?: steps.last()
             val minor = step / 5
             var tick = floor(tOf(labelW) / minor) * minor
             while (xOf(tick) < size.width) {

@@ -8,8 +8,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 /** The ffmpeg program in use; null when none was found. Set at start-up and from Settings. */
 var ffmpegExe: String? = null
 
-/** What ffmpeg reports about a media file. [width] is 0 when there is no picture track. [title] and [artist] are its own tags, empty when it has none. */
-data class MediaInfo(val duration: Double, val width: Int, val height: Int, val fps: Double, val hasAudio: Boolean, val title: String = "", val artist: String = "") {
+/**
+ * What ffmpeg reports about a media file. [width] is 0 when there is no picture track. [title] and [artist] are its own tags, empty when it has none;
+ * [cover] says a song carries a cover picture. [audioCodec] is ffmpeg's name for how its sound is stored ("mp3", "pcm_s24le"…).
+ */
+data class MediaInfo(
+    val duration: Double, val width: Int, val height: Int, val fps: Double, val hasAudio: Boolean,
+    val title: String = "", val artist: String = "", val cover: Boolean = false, val audioCodec: String = "",
+) {
     val hasVideo get() = width > 0
 }
 
@@ -28,11 +34,14 @@ fun parseMediaInfo(report: String): MediaInfo? {
     // phone videos stored sideways: ffmpeg turns them upright when decoding, so the sides swap
     val rot = Regex("""rotation of (-?[\d.]+)""").find(report)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
     if (kotlin.math.abs(kotlin.math.abs(rot) % 180.0 - 90.0) < 1.0) { val t = w; w = hh; hh = t }
-    val audio = lines.any { it.contains("Stream #") && it.contains("Audio:") }
+    val sound = lines.firstOrNull { it.contains("Stream #") && it.contains("Audio:") }
+    val audio = sound != null
     // the file's own tags come before its streams: "    title           : ..."
     val head = lines.takeWhile { !it.contains("Stream #") }
     fun tag(name: String) = head.firstNotNullOfOrNull { Regex("""^\s+$name\s*:\s(.*)$""", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)?.trim() }.orEmpty()
-    return MediaInfo(duration, w, hh, fps, audio, tag("title"), tag("artist"))
+    val cover = lines.any { it.contains("Stream #") && it.contains("Video:") && it.contains("attached pic") }
+    val codec = sound?.let { Regex("""Audio: (\w+)""").find(it)?.groupValues?.get(1) }.orEmpty()
+    return MediaInfo(duration, w, hh, fps, audio, tag("title"), tag("artist"), cover, codec)
 }
 
 /** First ffmpeg that runs: [custom] if set, else on PATH or where winget puts it. */

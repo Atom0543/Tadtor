@@ -33,14 +33,22 @@ data class AudioClip(
     val end get() = at + length
 }
 
-/** An audio project: the clips plus the tags written into the exported file. */
+/**
+ * An audio project: the clips plus the tags written into the exported file. [mode] is [AUDIO_ADVANCED] (a timeline of many sounds)
+ * or [AUDIO_SIMPLE] (one song cut at its head and tail: its one clip sits at 0 and keeps its own tags and cover when saved).
+ */
 @Serializable
 data class AudioDoc(
     val clips: List<AudioClip> = emptyList(),
     val title: String = "",
     val artist: String = "",
     val album: String = "",
+    val mode: Int = AUDIO_ADVANCED,
 )
+
+// how an audio project is edited; projects made before there was a choice are advanced
+const val AUDIO_ADVANCED = 0
+const val AUDIO_SIMPLE = 1
 
 private var idCounter = 0
 fun newId(): String = nowMillis().toString(36) + (idCounter++).toString(36)

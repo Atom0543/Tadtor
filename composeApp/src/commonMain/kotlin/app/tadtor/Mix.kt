@@ -60,8 +60,12 @@ private fun tempo(speed: Float): String {
     return steps.joinToString("") { "$it," }
 }
 
-/** Seconds of sound decoded before the first one heard after a jump, so the decoder has settled when it counts. */
-private const val PREROLL = .5
+/**
+ * Seconds of sound decoded before the first one heard after a jump, so the decoder has settled when it counts: an MP3 decoded from the
+ * frame it lands on gives silence and then a crackle for up to a sixth of a second (longer the lower its bit rate), as its frames lean
+ * on the ones before them.
+ */
+const val PREROLL = .5
 
 /** The sample rate everything is mixed at. */
 const val MIX_RATE = 44100

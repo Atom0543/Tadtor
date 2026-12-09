@@ -460,7 +460,7 @@ fun SimpleAudio(
                 options.indexOf(f),
             ) { format = options[it] }
             val note = if (f == FMT_ORIGINAL && ext in losslessExts) tr("เขียนไฟล์แบบเดิมโดยไม่ลดคุณภาพ ตัดตรงจุดพอดี", "Written again without any loss, cut exactly")
-                else if (f == FMT_ORIGINAL) tr("ไม่เข้ารหัสใหม่ เสียงไม่ลดคุณภาพและบันทึกเร็ว จุดตัดอาจคลาดได้เล็กน้อย (ไม่เกินราว 0.03 วินาที)", "Not encoded again: no quality lost and quick. The cut may land up to about 0.03 s off")
+                else if (f == FMT_ORIGINAL) tr("ไม่เข้ารหัสใหม่ เสียงไม่ลดคุณภาพและบันทึกเร็ว แต่จุดตัดอาจคลาดราว 0.03 วินาที และต้นไฟล์อาจเงียบเสี้ยววินาที (นานขึ้นถ้าไฟล์คุณภาพต่ำ) อยากได้พอดีเป๊ะให้เลือก MP3 หรือ M4A", "Not encoded again: no quality lost and quick, but the cut may land about 0.03 s off and the very start may be silent for a split second (longer in low-quality files). For an exact cut pick MP3 or M4A")
                 else if (f == FMT_WAV) tr("ไฟล์ไม่บีบอัด ขนาดใหญ่ ตัดตรงจุดพอดี", "Uncompressed, large, cut exactly")
                 else tr("เข้ารหัสใหม่ ตัดตรงจุดพอดี", "Encoded again, cut exactly")
             Text(note, style = MaterialTheme.typography.bodySmall, color = Palette.textDim)

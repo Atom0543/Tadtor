@@ -38,6 +38,7 @@ import app.tadtor.image.renderDoc
 import app.tadtor.importPicture
 import app.tadtor.json
 import app.tadtor.mixGraph
+import app.tadtor.PREROLL
 import app.tadtor.usec
 import app.tadtor.runFfmpeg
 import app.tadtor.sec
@@ -576,8 +577,10 @@ suspend fun reverseClip(projectId: String, c: VClip, progress: (Float) -> Unit):
         // the last second first
         Store.writeBytes(Path(tmp, "list.txt"), (count - 1 downTo 0).joinToString("\n") { "file 'p$it.mp4'" }.encodeToByteArray())
         val out = Store.assetPath(projectId, "$name.mp4")
-        val sound = if (c.hasAudio) listOf("-ss", sec(c.inS), "-t", sec(len), "-i", src) else emptyList()
-        val map = if (c.hasAudio) listOf("-map", "0:v", "-map", "1:a", "-af", "areverse", "-c:a", "aac", "-b:a", "192k") else listOf("-map", "0:v")
+        // the sound decoded from a little before the clip, so its last moment reversed has no crackle (see PREROLL)
+        val pre = minOf(c.inS, PREROLL)
+        val sound = if (c.hasAudio) listOf("-ss", usec(c.inS - pre), "-t", usec(len + pre), "-i", src) else emptyList()
+        val map = if (c.hasAudio) listOf("-map", "0:v", "-map", "1:a", "-af", "atrim=start=${usec(pre)},asetpts=PTS-STARTPTS,areverse", "-c:a", "aac", "-b:a", "192k") else listOf("-map", "0:v")
         val err = runFfmpeg(listOf("-f", "concat", "-safe", "0", "-i", "list.txt") + sound + map + listOf("-c:v", "copy", "-movflags", "+faststart", out), tmp)
         if (err != null) return@withContext null
         progress(1f)

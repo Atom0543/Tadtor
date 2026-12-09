@@ -26,12 +26,15 @@ class TrimTest {
     private val dir = File(System.getenv("APPDATA"), "fixtures").apply { mkdirs() }
     private val out = File(System.getenv("APPDATA"), "trim-out").apply { deleteRecursively(); mkdirs() }
 
-    private fun make(name: String, seconds: Int, codec: List<String>, extra: List<String> = emptyList()): String = runBlocking {
+    // noise in bursts: any shift of even one sample shows
+    private fun make(
+        name: String, seconds: Int, codec: List<String>, extra: List<String> = emptyList(),
+        sound: String = "(random(0)*2-1)*(0.25+0.6*gt(sin(2*PI*t*1.37)*sin(2*PI*t*0.29),0))|(random(1)*2-1)*0.4",
+    ): String = runBlocking {
         ffmpegExe = assertNotNull(findFfmpeg(""), "ffmpeg must be installed for this test")
         val f = File(dir, name)
         if (!f.exists()) {
-            // noise in bursts: any shift of even one sample shows
-            val src = "aevalsrc=exprs='(random(0)*2-1)*(0.25+0.6*gt(sin(2*PI*t*1.37)*sin(2*PI*t*0.29),0))|(random(1)*2-1)*0.4':s=44100:d=$seconds"
+            val src = "aevalsrc=exprs='$sound':s=44100:d=$seconds"
             assertNull(runFfmpeg(listOf("-f", "lavfi", "-i", src) + extra + codec + f.path))
         }
         f.path
@@ -48,11 +51,16 @@ class TrimTest {
         )
     }
 
-    /** [seconds] of sound decoded from [path] starting at [from], to the sample (MixSeekTest shows ffmpeg's jump lands exactly in these files). */
-    private fun pcm(path: String, from: Double, seconds: Double): ShortArray = runBlocking {
+    /**
+     * [seconds] of sound decoded from [path] starting at [from], to the sample. The jump lands two seconds early and ffmpeg decodes on from
+     * there, throwing away what comes before [from]: an MP3 decoded straight from where a jump lands starts with silence and a crackle.
+     * [whole] decodes from the very start of the file instead, which is slow but cannot be wrong.
+     */
+    private fun pcm(path: String, from: Double, seconds: Double, whole: Boolean = false): ShortArray = runBlocking {
         val raw = File.createTempFile("trim", ".raw")
         try {
-            assertNull(runFfmpeg(listOf("-ss", usec(from), "-i", path, "-t", usec(seconds), "-f", "s16le", "-ac", "2", "-ar", "44100", raw.path)))
+            val jump = if (whole) 0.0 else maxOf(0.0, from - 2)
+            assertNull(runFfmpeg(listOf("-ss", usec(jump), "-i", path, "-ss", usec(from - jump), "-t", usec(seconds), "-f", "s16le", "-ac", "2", "-ar", "44100", raw.path)))
             val b = ByteBuffer.wrap(raw.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             ShortArray(b.remaining()).also { b.get(it) }
         } finally {
@@ -81,6 +89,17 @@ class TrimTest {
         return best to bestC
     }
 
+    /** How alike [a] and [b] are, as they stand, over seconds [from]..[to] (1 = the same, 0 = unrelated or silent). */
+    private fun likeness(a: ShortArray, b: ShortArray, from: Double, to: Double): Double {
+        var ab = 0.0; var aa = 0.0; var bb = 0.0
+        for (i in (from * 44100).toInt() until (to * 44100).toInt()) {
+            val x = a[i * 2].toDouble()
+            val y = b[i * 2].toDouble()
+            ab += x * y; aa += x * x; bb += y * y
+        }
+        return if (aa == 0.0 || bb == 0.0) 0.0 else ab / sqrt(aa * bb)
+    }
+
     private fun rms(a: ShortArray, from: Double, to: Double): Double {
         var s = 0.0
         val i0 = (from * 44100).toInt()
@@ -106,8 +125,17 @@ class TrimTest {
         if (format == FMT_ORIGINAL) assertEquals(codec, info.audioCodec, "$name -> $ext keeps its coding")
         val reach = (tolerance * 44100).toInt() + 50
         // the start: the file's first seconds against the source from the cut
-        val (lagA, cA) = align(pcm(src, from, 1.5), pcm(f.path, 0.0, 1.5), reach)
+        val head = pcm(f.path, 0.0, 1.5)
+        val ref = pcm(src, from, 1.5)
+        val (lagA, cA) = align(ref, head, reach)
         val early = lagA / 44100.0
+        // decoded sound must be right from its very first moment: no silence or crackle while the decoder settles
+        if (tolerance < .001) {
+            val first = likeness(ref, head, 0.0, .25)
+            val loud = rms(head, 0.0, .25) / rms(ref, 0.0, .25)
+            println("$name -> $ext: first quarter second ${"%.4f".format(first)}, loudness x${"%.3f".format(loud)}")
+            assertTrue(first > match && abs(loud - 1) < .2, "$name -> $ext: the first quarter second is not the source's ($first, x$loud)")
+        }
         // the end: the file's last second against the source where it should have come from
         val got = pcm(f.path, 0.0, to - from + 1)
         val samples = got.size / 2
@@ -128,8 +156,13 @@ class TrimTest {
         val wav = make("long-noise.wav", 1200, listOf("-c:a", "pcm_s16le"))
         val flac = make("short-noise.flac", 120, listOf("-c:a", "flac"))
         val aac = make("long-noise.aac", 1200, listOf("-c:a", "aac", "-b:a", "192k"))
+        // a low bit rate MP3: its frames lean furthest on the ones before them, so a decoder needs longest to settle after a jump
+        val low = make("long-noise-32k.mp3", 1200, listOf("-c:a", "libmp3lame", "-b:a", "32k"))
+        // the reference itself: jumping and decoding on gives the same sound as decoding the whole file up to there
+        assertTrue(likeness(pcm(low, 1003.37, 1.0), pcm(low, 1003.37, 1.0, whole = true), 0.0, 1.0) > .9999, "the reference decode lands exactly")
         // decoded again: exact to the sample
         for (src in listOf(mp3, m4a, wav)) for (format in listOf(FMT_MP3, FMT_M4A, FMT_WAV)) cut(src, 1003.37, 1100.81, format, .0005, if (format == FMT_WAV) .99 else .8)
+        cut(low, 1003.37, 1100.81, FMT_WAV, .0005)
         // kept as they are: WAV and FLAC written again exactly (a 24-bit WAV stays 24-bit), the rest copied, off by less than a sound frame
         cut(wav, 1003.37, 1100.81, FMT_ORIGINAL, .0005)
         cut(make("short-noise-24.wav", 120, listOf("-c:a", "pcm_s24le")), 31.37, 90.81, FMT_ORIGINAL, .0005)
@@ -137,6 +170,35 @@ class TrimTest {
         cut(m4a, 1003.37, 1100.81, FMT_ORIGINAL, .025)
         cut(flac, 31.37, 90.81, FMT_ORIGINAL, .0005)
         cut(aac, 1003.37, 1100.81, FMT_ORIGINAL, .025)
+    }
+
+    @Test
+    fun waveformPiecesLineUp() = runBlocking {
+        val low = make("long-noise-32k.mp3", 1200, listOf("-c:a", "libmp3lame", "-b:a", "32k"))
+        // a long song is read in pieces side by side: each must sit where it belongs and start with sound, not with the decoder settling
+        val pieces = assertNotNull(audioPeaks(low, 50, 1200.0))
+        val whole = assertNotNull(audioPeaks(low, 50))
+        assertEquals(whole.size.toDouble(), pieces.size.toDouble(), 2.0, "same length")
+        assertEquals(60000.0, pieces.size.toDouble(), 60.0, "50 a second")
+        var worst = 0f
+        var at = 0
+        for (i in 2 until minOf(whole.size, pieces.size) - 2) {
+            val d = abs(whole[i] - pieces[i])
+            if (d > worst) { worst = d; at = i }
+        }
+        println("waveform read in pieces against read whole: worst difference $worst at ${at / 50.0} s")
+        assertTrue(worst < .02f, "the pieces differ from the whole by $worst at ${at / 50.0} s")
+    }
+
+    @Test
+    fun highNotesShowInTheWaveform() = runBlocking {
+        // five seconds at 3 kHz, then five at 12 kHz, both at half of full scale
+        val tones = make("high-tones.wav", 10, listOf("-c:a", "pcm_s16le"), emptyList(), "0.5*sin(2*PI*if(lt(t,5),3000,12000)*t)")
+        val p = assertNotNull(audioPeaks(tones, 50))
+        assertEquals(500.0, p.size.toDouble(), 2.0)
+        val quiet = (5 until p.size - 5).filter { it !in 245..255 }.minOf { p[it] }
+        println("high tones in the waveform: quietest ${"%.3f".format(quiet)}, loudest ${"%.3f".format(p.max())}")
+        assertTrue(quiet > .25f && p.max() < .6f, "high notes look $quiet..${p.max()} loud, not about half of full scale")
     }
 
     @Test

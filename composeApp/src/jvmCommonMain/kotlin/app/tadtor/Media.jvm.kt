@@ -18,6 +18,7 @@ import java.io.EOFException
 import java.io.File
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToLong
 
 /** A picture from [w]x[h] BGRA pixels (straight alpha); [bytes] may be reused afterwards. */
 internal expect fun bgraBitmap(bytes: ByteArray, w: Int, h: Int): ImageBitmap
@@ -101,9 +102,15 @@ actual suspend fun audioPeaks(path: String, perSecond: Int, duration: Double, on
  * by their index in the whole outline. Read as it comes, so a long file never sits in memory decoded.
  */
 private suspend fun peakPiece(path: String, perSecond: Int, k: Int, per: Int, put: (Int, Float) -> Unit) {
-    val each = 32
-    val span = if (per > 0) listOf("-ss", usec(k * per / perSecond.toDouble()), "-t", usec(per / perSecond.toDouble())) else emptyList()
-    val p = ProcessBuilder(command("-loglevel", "error", args = span + listOf("-i", path, "-vn", "-ac", "1", "-ar", (perSecond * each).toString(), "-f", "s16le", "-")))
+    // the sound is made all positive before it is thinned out to a few thousand values a second: thinning filters away high
+    // notes, which would then look silent however loud they are, while their positive half stays and shows how loud they are
+    val each = 8000 / perSecond
+    val at = k * per / perSecond.toDouble()
+    // a piece after the first starts decoding a little early, and that bit is skipped (see PREROLL)
+    val pre = if (per > 0) minOf(at, PREROLL) else 0.0
+    var skip = (pre * perSecond * each).roundToLong()
+    val span = if (per > 0) listOf("-ss", usec(at - pre), "-t", usec(per / perSecond.toDouble() + pre)) else emptyList()
+    val p = ProcessBuilder(command("-loglevel", "error", args = span + listOf("-i", path, "-vn", "-af", "aeval=abs(val(ch)):c=same", "-ac", "1", "-ar", (perSecond * each).toString(), "-f", "s16le", "-")))
         .redirectError(discard).start()
     val cancel = killOnCancel(p)
     try {
@@ -115,6 +122,7 @@ private suspend fun peakPiece(path: String, perSecond: Int, k: Int, per: Int, pu
                 val n = s.fill(buf)
                 if (n <= 1) break
                 for (j in 0 until n / 2) {
+                    if (skip > 0) { skip--; continue }
                     val v = (buf[j * 2].toInt() and 0xFF) or (buf[j * 2 + 1].toInt() shl 8)
                     put(first + (sample / each).toInt(), kotlin.math.abs(v.toShort().toInt()) / 32768f)
                     sample++

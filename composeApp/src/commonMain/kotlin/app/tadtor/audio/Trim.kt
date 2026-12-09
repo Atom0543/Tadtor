@@ -1,5 +1,6 @@
 package app.tadtor.audio
 
+import app.tadtor.PREROLL
 import app.tadtor.usec
 
 /** Export format: the song's own kind of file, nothing lost (see [trimArgs]). */
@@ -31,20 +32,24 @@ fun canFade(src: String, format: Int, fadeIn: Double, fadeOut: Double) =
 fun trimArgs(src: String, from: Double, to: Double, fadeIn: Double, fadeOut: Double, format: Int, cover: Boolean, out: String, srcCodec: String = ""): List<String> {
     val len = to - from
     val ext = out.substringAfterLast('.').lowercase()
-    val args = mutableListOf("-ss", usec(from), "-t", usec(len), "-i", src, "-map", "0:a:0")
-    if (cover && ext in coverExts) args += listOf("-map", "0:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic")
-    args += listOf("-map_metadata", "0")
     // a copied WAV or FLAC would run on to the end of its last block, or keep the whole song's length in its header
     val codec = if (format != FMT_ORIGINAL) audioCodec(format).first
         // a set block size: after a cut the first piece of sound can be a few samples long, and the encoder would take that as its size and stop
         else if (ext == "flac") listOf("-c:a", "flac", "-frame_size", "4096")
         else if (ext == "wav" && srcCodec.startsWith("pcm_")) listOf("-c:a", srcCodec)
         else listOf("-c:a", "copy")
-    if (codec[1] != "copy") {
-        val fades = mutableListOf<String>()
-        if (fadeIn > 0) fades += "afade=t=in:st=0:d=${usec(fadeIn)}"
-        if (fadeOut > 0) fades += "afade=t=out:st=${usec(len - fadeOut)}:d=${usec(fadeOut)}"
-        if (fades.isNotEmpty()) args += listOf("-af", fades.joinToString(","))
+    val copy = codec[1] == "copy"
+    // decoded sound starts a little before the cut and is trimmed to it, so the decoder has settled by then (see PREROLL)
+    val pre = if (copy) 0.0 else minOf(from, PREROLL)
+    val args = mutableListOf("-ss", usec(from - pre), "-t", usec(len + pre), "-i", src, "-map", "0:a:0")
+    if (cover && ext in coverExts) args += listOf("-map", "0:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic")
+    args += listOf("-map_metadata", "0")
+    if (!copy) {
+        val filters = mutableListOf<String>()
+        if (pre > 0) filters += "atrim=start=${usec(pre)},asetpts=PTS-STARTPTS"
+        if (fadeIn > 0) filters += "afade=t=in:st=0:d=${usec(fadeIn)}"
+        if (fadeOut > 0) filters += "afade=t=out:st=${usec(len - fadeOut)}:d=${usec(fadeOut)}"
+        if (filters.isNotEmpty()) args += listOf("-af", filters.joinToString(","))
     }
     args += codec
     if (ext == "mp3" && format == FMT_ORIGINAL) args += listOf("-id3v2_version", "3")

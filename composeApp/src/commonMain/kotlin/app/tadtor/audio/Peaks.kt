@@ -15,7 +15,10 @@ import kotlin.math.roundToInt
  * read once, not every time the project opens. Imported files never change, so a kept outline stays right.
  */
 object Peaks {
-    private fun file(projectId: String, src: String) = Path(Store.projectDir(projectId), "cache", "$src.peaks")
+    private fun file(projectId: String, src: String) = Path(Store.projectDir(projectId), "cache", "$src.outline")
+
+    // what versions up to 0.2.26 kept: high notes were missing from it, so it is read again once and this one goes
+    private fun old(projectId: String, src: String) = Path(Store.projectDir(projectId), "cache", "$src.peaks")
 
     /** The outline of asset [src] ([duration] seconds long), kept or read now; while reading, [onPart] gets what is known so far. */
     suspend fun of(projectId: String, src: String, duration: Double, onPart: (FloatArray) -> Unit = {}): FloatArray? {
@@ -27,6 +30,7 @@ object Peaks {
         val p = audioPeaks(Store.assetPath(projectId, src), PEAKS_PER_SEC, duration, onPart) ?: return null
         withContext(Dispatchers.IO) {
             runCatching { Store.writeBytes(f, ByteArray(p.size) { (p[it].coerceIn(0f, 1f) * 255f).roundToInt().toByte() }) }
+            runCatching { SystemFileSystem.delete(old(projectId, src), mustExist = false) }
         }
         return p
     }

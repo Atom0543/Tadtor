@@ -151,7 +151,7 @@ import app.tadtor.Timeline
 import app.tadtor.ToolButton
 import app.tadtor.audio.AudioClip
 import app.tadtor.audio.AudioClipPanel
-import app.tadtor.audio.PEAKS_PER_SEC
+import app.tadtor.audio.Peaks
 import app.tadtor.audio.Playback
 import app.tadtor.audio.newId
 import app.tadtor.audio.soundExts
@@ -159,7 +159,6 @@ import app.tadtor.audio.splitAt
 import app.tadtor.audio.toItem
 import app.tadtor.audio.trimmed
 import app.tadtor.audio.update
-import app.tadtor.audioPeaks
 import app.tadtor.cutoutModelPath
 import app.tadtor.cutoutModelReady
 import app.tadtor.downloadFile
@@ -398,8 +397,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         }
     }
     LaunchedEffect(doc.audio.map { it.src }.toSet()) {
-        for (src in doc.audio.map { it.src }.distinct()) {
-            if (src !in peaks) audioPeaks(Store.assetPath(meta.id, src), PEAKS_PER_SEC)?.let { peaks[src] = it }
+        for (a in doc.audio.distinctBy { it.src }) {
+            if (a.src !in peaks) Peaks.of(meta.id, a.src, a.srcLen) { peaks[a.src] = it }?.let { peaks[a.src] = it }
         }
     }
     // floating videos' frames under the playhead (playback sets them itself)

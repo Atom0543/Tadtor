@@ -6,7 +6,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.DataInputStream
 import java.io.EOFException
@@ -69,24 +74,55 @@ actual suspend fun probeMedia(path: String): MediaInfo? = withContext(Dispatcher
     parseMediaInfo(report)
 }
 
-actual suspend fun audioPeaks(path: String, perSecond: Int): FloatArray? = withContext(Dispatchers.IO) {
+actual suspend fun audioPeaks(path: String, perSecond: Int, duration: Double, onPart: (FloatArray) -> Unit): FloatArray? = withContext(Dispatchers.IO) {
     if (ffmpegExe == null) return@withContext null
+    // past four minutes the file is read in up to four pieces at once, each jumping straight to its start
+    val pieces = if (duration > 240) maxOf(1, minOf(4, Runtime.getRuntime().availableProcessors() / 2)) else 1
+    val per = if (pieces > 1) kotlin.math.ceil(duration * perSecond / pieces).toInt() else Int.MAX_VALUE
+    var out = FloatArray(if (pieces > 1) per * pieces + perSecond else perSecond * 60)
+    val filled = IntArray(pieces)
+    // grows the outline (a file of unknown length read in one piece) so index [i] fits
+    fun room(i: Int) {
+        if (i >= out.size) synchronized(filled) { if (i >= out.size) out = out.copyOf(maxOf(i + 1, out.size * 2)) }
+    }
+    coroutineScope {
+        val ticker = launch { while (true) { delay(700); onPart(out.copyOf(filled.max())) } }
+        (0 until pieces).map { k ->
+            async { peakPiece(path, perSecond, k, if (pieces > 1) per else 0) { i, v -> room(i); if (v > out[i]) out[i] = v; if (i + 1 > filled[k]) filled[k] = i + 1 } }
+        }.awaitAll()
+        ticker.cancel()
+    }
+    val n = filled.max()
+    if (n == 0) null else out.copyOf(n)
+}
+
+/**
+ * Peaks of piece [k] of a file cut into pieces of [per] peaks ([per] 0: the whole file as one piece), handed to [put]
+ * by their index in the whole outline. Read as it comes, so a long file never sits in memory decoded.
+ */
+private suspend fun peakPiece(path: String, perSecond: Int, k: Int, per: Int, put: (Int, Float) -> Unit) {
     val each = 32
-    val p = ProcessBuilder(command("-loglevel", "error", args = listOf("-i", path, "-vn", "-ac", "1", "-ar", (perSecond * each).toString(), "-f", "s16le", "-")))
+    val span = if (per > 0) listOf("-ss", usec(k * per / perSecond.toDouble()), "-t", usec(per / perSecond.toDouble())) else emptyList()
+    val p = ProcessBuilder(command("-loglevel", "error", args = span + listOf("-i", path, "-vn", "-ac", "1", "-ar", (perSecond * each).toString(), "-f", "s16le", "-")))
         .redirectError(discard).start()
     val cancel = killOnCancel(p)
     try {
-        val bytes = p.inputStream.readBytes()
-        p.waitFor()
-        val samples = bytes.size / 2
-        if (samples == 0) return@withContext null
-        val out = FloatArray((samples + each - 1) / each)
-        for (i in 0 until samples) {
-            val v = (bytes[i * 2].toInt() and 0xFF) or (bytes[i * 2 + 1].toInt() shl 8)
-            val a = kotlin.math.abs(v.toShort().toInt()) / 32768f
-            if (a > out[i / each]) out[i / each] = a
+        val first = k * per
+        val buf = ByteArray(each * 2 * 256)
+        var sample = 0L
+        p.inputStream.use { s ->
+            while (true) {
+                val n = s.fill(buf)
+                if (n <= 1) break
+                for (j in 0 until n / 2) {
+                    val v = (buf[j * 2].toInt() and 0xFF) or (buf[j * 2 + 1].toInt() shl 8)
+                    put(first + (sample / each).toInt(), kotlin.math.abs(v.toShort().toInt()) / 32768f)
+                    sample++
+                }
+                if (n < buf.size) break
+            }
         }
-        out
+        p.waitFor()
     } finally {
         cancel?.dispose()
         if (p.isAlive) p.destroyForcibly()

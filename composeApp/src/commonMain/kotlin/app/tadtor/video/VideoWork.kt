@@ -37,7 +37,8 @@ import app.tadtor.image.ImageDoc
 import app.tadtor.image.renderDoc
 import app.tadtor.importPicture
 import app.tadtor.json
-import app.tadtor.mixArgs
+import app.tadtor.mixGraph
+import app.tadtor.usec
 import app.tadtor.runFfmpeg
 import app.tadtor.sec
 import app.tadtor.X264_ARGS
@@ -60,7 +61,6 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 import kotlin.math.sin
 
 fun rot(v: Offset, deg: Float): Offset {
@@ -165,28 +165,22 @@ suspend fun exportVideo(
     images: Map<String, ImageBitmap>,
     progress: (Float) -> Unit,
 ): String? = withContext(Dispatchers.Default) {
-    val total = doc.length
-    if (total <= 0.0) return@withContext "empty"
-    val wav = Store.assetPath(projectId, "export-sound.wav")
-    val inputs = mutableListOf<String>()
-    val parts = doc.mixParts(projectId, inputs)
-    try {
-        runFfmpeg(mixArgs(inputs, parts, 0.0, total) + listOf("-c:a", "pcm_s16le", wav)) { progress((it / total * .1).toFloat()) }?.let { return@withContext it }
-        suspend fun encode(enc: List<String>): String? {
-            val tail = enc + listOf("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", out)
-            return if (doc.ffmpegCanDo()) layeredExport(doc, projectId, wav, short, fps, images, tail) { progress(.1f + .9f * it) }
-            else drawFrames(doc, projectId, wav, short, fps, images, tail) { progress(.1f + .9f * it) }
-        }
-        val enc = h264Args()
-        var err = encode(enc)
-        // the video chip may refuse what its quick test let through (very big frames): do it again on the processor
-        if (err != null && enc != X264_ARGS) err = encode(X264_ARGS)
-        err?.let { return@withContext it }
-        embedCover(doc, projectId, out, short, images)
-        null
-    } finally {
-        runCatching { SystemFileSystem.delete(Path(wav), mustExist = false) }
+    if (doc.length <= 0.0) return@withContext "empty"
+    // the sound is mixed in the same run as the picture, straight into the encoder: no hour-long WAV on the side
+    val sounds = mutableListOf<String>()
+    val parts = doc.mixParts(projectId, sounds)
+    suspend fun encode(enc: List<String>): String? {
+        val tail = enc + listOf("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", out)
+        return if (doc.ffmpegCanDo()) layeredExport(doc, projectId, sounds, parts, short, fps, images, tail, progress)
+        else drawFrames(doc, projectId, sounds, parts, short, fps, images, tail, progress)
     }
+    val enc = h264Args()
+    var err = encode(enc)
+    // the video chip may refuse what its quick test let through (very big frames): do it again on the processor
+    if (err != null && enc != X264_ARGS) err = encode(X264_ARGS)
+    err?.let { return@withContext it }
+    embedCover(doc, projectId, out, short, images)
+    null
 }
 
 /**
@@ -205,12 +199,6 @@ private fun VideoDoc.frameSpans(fps: Int): List<IntRange> = starts().mapIndexed 
     first until ((s + clips[i].length) * fps).roundToInt()
 }
 
-/** Seconds with six decimals, for ffmpeg options that place a frame exactly. */
-private fun exact(d: Double): String {
-    val us = (max(d, 0.0) * 1e6).roundToLong()
-    return "${us / 1000000}.${(us % 1000000).toString().padStart(6, '0')}"
-}
-
 /** Overlay [o] looks different from one frame to the next at [t]: it moves by keys, or plays its in/out animation. */
 private fun Overlay.changingAt(t: Double): Boolean {
     if (animated || loop != LOOP_NONE) return true
@@ -225,7 +213,8 @@ private fun Overlay.changingAt(t: Double): Boolean {
  * (a subtitle line, a still logo), and frame by frame only where something moves.
  */
 private suspend fun layeredExport(
-    doc: VideoDoc, projectId: String, wav: String, short: Int, fps: Int, images: Map<String, ImageBitmap>, tail: List<String>, progress: (Float) -> Unit,
+    doc: VideoDoc, projectId: String, sounds: List<String>, parts: List<MixPart>, short: Int, fps: Int, images: Map<String, ImageBitmap>, tail: List<String>,
+    progress: (Float) -> Unit,
 ): String? {
     val (w, h) = doc.frameSize(short)
     val (cw, ch) = doc.canvas
@@ -271,14 +260,15 @@ private suspend fun layeredExport(
         if (k == 0) row = "[r0]"
         else {
             val i = runFirst[k]
-            g.append("$row[r$k]xfade=transition=${xfadeNames[doc.clips[i].trans]}:duration=${exact(shared(i).toDouble() / fps)}:offset=${exact(spans[i].first.toDouble() / fps)}[x$k];")
+            g.append("$row[r$k]xfade=transition=${xfadeNames[doc.clips[i].trans]}:duration=${usec(shared(i).toDouble() / fps)}:offset=${usec(spans[i].first.toDouble() / fps)}[x$k];")
             row = "[x$k]"
         }
     }
     if (doc.overlays.isEmpty() && doc.subs.isEmpty()) {
         // nothing on top: the joined clips are the video
-        g.append("${row}null[v]")
-        args += listOf("-i", wav, "-filter_complex", g.toString(), "-map", "[v]", "-map", "$inputs:a")
+        g.append("${row}null[v];")
+        val (mixIn, mixG) = mixGraph(sounds, parts, 0.0, total, inputs)
+        args += mixIn + listOf("-filter_complex", g.toString() + mixG, "-map", "[v]", "-map", "[mix]")
         return runFfmpeg(args + tail) { progress((it / total).toFloat().coerceIn(0f, 1f)) }
     }
     g.append("${row}format=yuv420p[base];")
@@ -320,8 +310,9 @@ private suspend fun layeredExport(
     list.append("file '$last'\n")
     Store.writeBytes(Path("$dir/top.ffconcat"), list.toString().encodeToByteArray())
     args += listOf("-f", "concat", "-safe", "0", "-i", "$dir/top.ffconcat")
-    g.append("[$inputs:v]fps=$fps,format=rgba[top];[base][top]overlay=0:0:eof_action=pass,trim=end_frame=$frames[v]")
-    args += listOf("-i", wav, "-filter_complex", g.toString(), "-map", "[v]", "-map", "${inputs + 1}:a")
+    g.append("[$inputs:v]fps=$fps,format=rgba[top];[base][top]overlay=0:0:eof_action=pass,trim=end_frame=$frames[v];")
+    val (mixIn, mixG) = mixGraph(sounds, parts, 0.0, total, inputs + 1)
+    args += mixIn + listOf("-filter_complex", g.toString() + mixG, "-map", "[v]", "-map", "[mix]")
     try {
         return runFfmpeg(args + tail) { progress(.1f + .9f * (it / total).toFloat().coerceIn(0f, 1f)) }
     } finally {
@@ -331,10 +322,13 @@ private suspend fun layeredExport(
 
 /** The drawing export: every frame put together here (main clips, overlays, subtitles) and fed to the encoder. */
 private suspend fun drawFrames(
-    doc: VideoDoc, projectId: String, wav: String, short: Int, fps: Int, images: Map<String, ImageBitmap>, tail: List<String>, progress: (Float) -> Unit,
+    doc: VideoDoc, projectId: String, sounds: List<String>, parts: List<MixPart>, short: Int, fps: Int, images: Map<String, ImageBitmap>, tail: List<String>,
+    progress: (Float) -> Unit,
 ): String? {
     val (w, h) = doc.frameSize(short)
-    val writer = FrameWriter(listOf("-i", wav, "-map", "0:v", "-map", "1:a") + tail, w, h, fps)
+    // the drawn frames come in as input 0, the sound's files after them
+    val (mixIn, mixG) = mixGraph(sounds, parts, 0.0, doc.length, 1)
+    val writer = FrameWriter(mixIn + listOf("-filter_complex", mixG, "-map", "0:v", "-map", "[mix]") + tail, w, h, fps)
     val spans = doc.frameSpans(fps)
     val frames = (doc.length * fps).roundToInt()
     val bmp = ImageBitmap(w, h)

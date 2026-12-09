@@ -418,11 +418,15 @@ fun Timeline(
                                 val mid = y + ih * if (th != null) .78f else .55f
                                 val amp = ih * if (th != null) .2f else .4f
                                 var px = max(bx, labelW)
+                                var i0 = (it.src(((px - bx) / pps).toDouble()) * it.peaksPerSec).toInt()
                                 while (px < min(bx + w, size.width)) {
-                                    val src = it.src(((px - bx) / pps).toDouble())
-                                    val v = pk.getOrElse((src * it.peaksPerSec).toInt()) { 0f }
+                                    // the loudest value under these two pixels: zoomed out, picking one would miss the peaks
+                                    val i1 = max(i0 + 1, (it.src(((px + 2f - bx) / pps).toDouble()) * it.peaksPerSec).toInt())
+                                    var v = 0f
+                                    for (i in max(0, i0) until min(pk.size, i1)) if (pk[i] > v) v = pk[i]
                                     drawLine(Color.White.copy(alpha = .75f), Offset(px, mid - v * amp), Offset(px, mid + v * amp), 1f)
                                     px += 2f
+                                    i0 = i1
                                 }
                             }
                             drawText(

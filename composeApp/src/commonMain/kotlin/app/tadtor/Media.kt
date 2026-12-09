@@ -8,8 +8,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 /** The ffmpeg program in use; null when none was found. Set at start-up and from Settings. */
 var ffmpegExe: String? = null
 
-/** What ffmpeg reports about a media file. [width] is 0 when there is no picture track. */
-data class MediaInfo(val duration: Double, val width: Int, val height: Int, val fps: Double, val hasAudio: Boolean) {
+/** What ffmpeg reports about a media file. [width] is 0 when there is no picture track. [title] and [artist] are its own tags, empty when it has none. */
+data class MediaInfo(val duration: Double, val width: Int, val height: Int, val fps: Double, val hasAudio: Boolean, val title: String = "", val artist: String = "") {
     val hasVideo get() = width > 0
 }
 
@@ -29,7 +29,10 @@ fun parseMediaInfo(report: String): MediaInfo? {
     val rot = Regex("""rotation of (-?[\d.]+)""").find(report)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
     if (kotlin.math.abs(kotlin.math.abs(rot) % 180.0 - 90.0) < 1.0) { val t = w; w = hh; hh = t }
     val audio = lines.any { it.contains("Stream #") && it.contains("Audio:") }
-    return MediaInfo(duration, w, hh, fps, audio)
+    // the file's own tags come before its streams: "    title           : ..."
+    val head = lines.takeWhile { !it.contains("Stream #") }
+    fun tag(name: String) = head.firstNotNullOfOrNull { Regex("""^\s+$name\s*:\s(.*)$""", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)?.trim() }.orEmpty()
+    return MediaInfo(duration, w, hh, fps, audio, tag("title"), tag("artist"))
 }
 
 /** First ffmpeg that runs: [custom] if set, else on PATH or where winget puts it. */
@@ -43,8 +46,11 @@ expect suspend fun runFfmpeg(args: List<String>, dir: String? = null, onTime: (D
 
 expect suspend fun probeMedia(path: String): MediaInfo?
 
-/** Loudness outline of a file's sound: [perSecond] peak values (0..1) for each second. */
-expect suspend fun audioPeaks(path: String, perSecond: Int): FloatArray?
+/**
+ * Loudness outline of a file's sound: [perSecond] peak values (0..1) for each second. Given the file's [duration], a long
+ * one is read in a few pieces side by side; [onPart] gets what is known so far now and then (the rest still 0).
+ */
+expect suspend fun audioPeaks(path: String, perSecond: Int, duration: Double = 0.0, onPart: (FloatArray) -> Unit = {}): FloatArray?
 
 /**
  * Decoded pictures of [path] from source second [start] for [length] source seconds, timed by [pts] (an ffmpeg setpts expression),

@@ -273,4 +273,44 @@ class ImageShapesTest {
             assertEquals(10f, moved.strokeWidth, .01f, "and it keeps its width")
         }
     }
+
+    @Test
+    fun aShapeStretchesBySideOrCorner() {
+        // a 200 x 100 box at (500, 300): sides at x 400..600, y 250..350
+        val box = Layer("r", "สี่เหลี่ยม", "", 500f, 300f, 200f, 100f, kind = KIND_SHAPE, shape = SHAPE_RECT, lockRatio = false)
+        val doc = ImageDoc(1000, 600, 0xFFFFFFFF, listOf(box)).tidy()
+        fun drag(from: Offset, to: Offset): Layer {
+            var shown: ImageDoc? = null
+            ImageComposeScene(900, 600, Density(1f)) {
+                TadtorTheme(LANG_TH) {
+                    CanvasArea(doc, emptyMap(), setOf("r"), 1f, Offset.Zero, false, false, Modifier.fillMaxSize(), onSelect = {}, onView = { _, _ -> }, onPreview = { shown = it }, onCommit = {})
+                }
+            }.use { scene ->
+                var clock = 0L
+                fun frame() { clock += 16_000_000L; scene.render(clock) }
+                frame()
+                val (s, o) = previewPlace(900f, 600f, 1000, 600, 1f, Offset.Zero)
+                fun at(p: Offset) = o + p * s
+                scene.sendPointerEvent(PointerEventType.Press, at(from)); frame()
+                scene.sendPointerEvent(PointerEventType.Move, at((from + to) / 2f)); frame()
+                scene.sendPointerEvent(PointerEventType.Move, at(to)); frame()
+                scene.sendPointerEvent(PointerEventType.Release, at(to)); frame()
+            }
+            return shown!!.layers.single()
+        }
+        // the right side handle: only the width grows, the left side stays
+        val wide = drag(Offset(600f, 300f), Offset(800f, 300f))
+        assertEquals(400f, wide.w, 1f)
+        assertEquals(100f, wide.h, .01f)
+        assertEquals(400f, wide.x - wide.w / 2f, 1f)
+        // the bottom side handle: only the height grows, the top stays
+        val tall = drag(Offset(500f, 350f), Offset(500f, 450f))
+        assertEquals(200f, tall.w, .01f)
+        assertEquals(200f, tall.h, 1f)
+        assertEquals(250f, tall.y - tall.h / 2f, 1f)
+        // a corner stretches freely, not to the old proportions
+        val free = drag(Offset(600f, 350f), Offset(700f, 550f))
+        assertEquals(300f, free.w, 1f)
+        assertEquals(300f, free.h, 1f)
+    }
 }

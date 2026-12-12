@@ -451,7 +451,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
         val (w, h) = shapeBox(shape, min(d.width, d.height) * .3f)
         val l = Layer(
             nowMillis().toString(36) + d.layers.size, name, "", d.width / 2f, d.height / 2f, w, h,
-            kind = KIND_SHAPE, shape = shape, corner = corner, lockRatio = true,
+            kind = KIND_SHAPE, shape = shape, corner = corner, lockRatio = false,
         )
         commit(d.copy(layers = d.layers + l.copy(sheet = activeSheet.id)))
         selected = setOf(l.id)
@@ -474,7 +474,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
             // a click alone gives the shape its usual size there
             val (w, h) = if (abs(b.x - a.x) < 4f && abs(b.y - a.y) < 4f) shapeBox(pen.shape, min(d.width, d.height) * .3f) else abs(b.x - a.x) to abs(b.y - a.y)
             val c = if (abs(b.x - a.x) < 4f && abs(b.y - a.y) < 4f) a else (a + b) / 2f
-            Layer(id, shapeNames[i], "", c.x, c.y, w, h, kind = KIND_SHAPE, shape = pen.shape, corner = pen.corner)
+            Layer(id, shapeNames[i], "", c.x, c.y, w, h, kind = KIND_SHAPE, shape = pen.shape, corner = pen.corner, lockRatio = false)
         } else {
             // dark words on a light or clear canvas, light ones on a dark one
             val bg = d.background
@@ -1016,6 +1016,11 @@ private fun corners(f: Frame): List<Pair<Offset, Offset>> = listOf(Offset(-1f, -
     f.c + rot(Offset(s.x * f.w / 2f, s.y * f.h / 2f), f.rot) to s
 }
 
+/** Middles of the sides of [f] in canvas pixels, plus their local signs (one of them 0). */
+private fun edges(f: Frame): List<Pair<Offset, Offset>> = listOf(Offset(0f, -1f), Offset(1f, 0f), Offset(0f, 1f), Offset(-1f, 0f)).map { s ->
+    f.c + rot(Offset(s.x * f.w / 2f, s.y * f.h / 2f), f.rot) to s
+}
+
 /** The upright box round [ls]. */
 private fun bounds(ls: List<Layer>): Rect {
     val pts = ls.flatMap { l -> corners(frameOf(l)).map { it.first } }
@@ -1194,7 +1199,11 @@ internal fun CanvasArea(
                         box = frameOf(chosen)
                         val top = box.c + rot(Offset(0f, -box.h / 2f - 28.dp.toPx() / scale), box.rot)
                         if ((p0 - top).getDistance() <= grab * 1.4f) mode = DRAG_ROTATE
-                        else corners(box).firstOrNull { (c, _) -> (p0 - c).getDistance() <= grab }?.let { mode = DRAG_RESIZE; corner = it.second }
+                        else {
+                            // a single shape also has a handle in the middle of each side
+                            val sides = if (chosen.size == 1 && chosen[0].kind == KIND_SHAPE) edges(box) else emptyList()
+                            (corners(box) + sides).firstOrNull { (c, _) -> (p0 - c).getDistance() <= grab }?.let { mode = DRAG_RESIZE; corner = it.second }
+                        }
                     }
                     var hitLayer: Layer? = null
                     if (mode == DRAG_NONE) {
@@ -1282,10 +1291,12 @@ internal fun CanvasArea(
                             }
                         } else if (moving.size == 1) {
                             val d = rot(p - anchor, -t.rotation)
-                            var nw = max(4f, corner.x * d.x)
-                            var nh = max(4f, corner.y * d.y)
-                            if (t.lockRatio) {
-                                val s = max(4f / min(t.w, t.h), (corner.x * d.x * t.w + corner.y * d.y * t.h) / (t.w * t.w + t.h * t.h))
+                            // a side handle moves one side only; a corner moves two
+                            var nw = if (corner.x == 0f) t.w else max(4f, corner.x * d.x)
+                            var nh = if (corner.y == 0f) t.h else max(4f, corner.y * d.y)
+                            // Shift keeps the proportions of an unlocked thing
+                            if (t.lockRatio || ev.keyboardModifiers.shiftHeld) {
+                                val s = max(4f / min(t.w, t.h), (corner.x * d.x * t.w + corner.y * d.y * t.h) / (corner.x * corner.x * t.w * t.w + corner.y * corner.y * t.h * t.h))
                                 nw = t.w * s
                                 nh = t.h * s
                             }
@@ -1362,7 +1373,8 @@ internal fun CanvasArea(
                 drawLine(Palette.accent, topMid, knob, 1.5.dp.toPx())
                 drawCircle(Color.White, handle.toPx(), knob)
                 drawCircle(Palette.accent, handle.toPx(), knob, style = Stroke(2.dp.toPx()))
-                for ((c, _) in corners(f)) {
+                val sides = if (one != null && one.kind == KIND_SHAPE) edges(f) else emptyList()
+                for ((c, _) in corners(f) + sides) {
                     val p = origin + c * scale
                     drawCircle(Color.White, handle.toPx(), p)
                     drawCircle(Palette.accent, handle.toPx(), p, style = Stroke(2.dp.toPx()))

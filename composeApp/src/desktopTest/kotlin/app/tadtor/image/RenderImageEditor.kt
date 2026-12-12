@@ -36,7 +36,7 @@ class RenderImageEditor {
             Layer("4", "ดาว", "", 300f, 560f, 90f, 90f, kind = KIND_SHAPE, shape = SHAPE_STAR, fill = 0xFFFF7A8A, stroke = 0xFF111111, strokeWidth = 4f, gid = "g"),
             Layer("5", "คำพูด", "", 1100f, 140f, 220f, 180f, kind = KIND_SHAPE, shape = SHAPE_BUBBLE, fill = 0xFFFFFFFF, stroke = 0xFF111111, strokeWidth = 5f),
         ),
-    )
+    ).tidy()
 
     @Test
     fun renderEditor() {
@@ -44,7 +44,7 @@ class RenderImageEditor {
             Column(Modifier.fillMaxSize().background(Palette.ground)) {
                 BackBar("ปกคลิป YouTube ตอนที่ 12", {}, dot = Palette.image)
                 Row(Modifier.fillMaxSize()) {
-                    LayersPanel(doc, images, setOf("2"), {}, {}, {})
+                    LayersPanel(doc, images, setOf("2"), doc.sheets.last().id, {}, {}, {})
                     Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
                     CanvasArea(doc, images, setOf("2"), 1f, Offset.Zero, false, false, Modifier.weight(1f), {}, { _, _ -> }, {}, {})
                     Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
@@ -67,7 +67,7 @@ class RenderImageEditor {
         }
         renderScreen("image-editor-group") {
             Row(Modifier.fillMaxSize()) {
-                LayersPanel(doc, images, setOf("3", "4"), {}, {}, {})
+                LayersPanel(doc, images, setOf("3", "4"), doc.sheets.last().id, {}, {}, {})
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
                 PropertiesPanel(doc, doc.layers.filter { it.gid == "g" }, {}, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, {}, {}, {})
             }
@@ -97,11 +97,12 @@ class RenderImagePhone {
         val doc = ImageDoc(
             1080, 1080, 0xFFFFFFFF,
             listOf(
-                Layer("a", "ป้าย", "", 540f, 760f, 700f, 220f, kind = KIND_SHAPE, shape = SHAPE_BANNER, fill = 0xFFFFD45E),
-                Layer("b", "หัวใจ", "", 540f, 400f, 360f, 360f, kind = KIND_SHAPE, shape = SHAPE_HEART, fill = 0xFFFF7A8A),
-                inkLayer("c", "เส้นปากกา", listOf(androidx.compose.ui.geometry.Offset(120f, 180f), androidx.compose.ui.geometry.Offset(200f, 120f), androidx.compose.ui.geometry.Offset(300f, 190f), androidx.compose.ui.geometry.Offset(380f, 110f)), 0xFF0A84FF, 14f),
-                Layer("d", "ลดราคา", "", 540f, 760f, 520f, 150f, kind = KIND_TEXT, text = app.tadtor.TextSpec("ลดราคา", size = 120f, bold = true, color = 0xFF111111), shadow = 0x66000000, shadowX = 8f, shadowY = 8f),
+                Layer("a", "ป้าย", "", 540f, 760f, 700f, 220f, kind = KIND_SHAPE, shape = SHAPE_BANNER, fill = 0xFFFFD45E, sheet = "s1"),
+                Layer("b", "หัวใจ", "", 540f, 400f, 360f, 360f, kind = KIND_SHAPE, shape = SHAPE_HEART, fill = 0xFFFF7A8A, sheet = "s1"),
+                inkLayer("c", "เส้นปากกา", listOf(androidx.compose.ui.geometry.Offset(120f, 180f), androidx.compose.ui.geometry.Offset(200f, 120f), androidx.compose.ui.geometry.Offset(300f, 190f), androidx.compose.ui.geometry.Offset(380f, 110f)), 0xFF0A84FF, 14f).copy(sheet = "s2"),
+                Layer("d", "ลดราคา", "", 540f, 760f, 520f, 150f, kind = KIND_TEXT, text = app.tadtor.TextSpec("ลดราคา", size = 120f, bold = true, color = 0xFF111111), shadow = 0x66000000, shadowX = 8f, shadowY = 8f, sheet = "s2"),
             ),
+            sheets = listOf(Sheet("s1", "พื้นหลัง"), Sheet("s2", "ตัวอักษร", locked = true)),
         )
         app.tadtor.Store.writeProjectFile(meta, "image.json", app.tadtor.json.encodeToString(ImageDoc.serializer(), doc))
         try {

@@ -112,7 +112,14 @@ import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.HighlightAlt
 import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.Title
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -312,14 +319,21 @@ internal fun NewImageSetup(meta: ProjectMeta, onCreate: (ImageDoc) -> Unit) {
 
 @Composable
 private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onTitle: () -> Unit) {
-    val history = remember(meta.id) { History(initial) }
+    val sheetWord = tr("เลเยอร์", "Layer")
+    val history = remember(meta.id) { History(initial.tidy("$sheetWord 1")) }
     val doc = history.current
     val settings = LocalSettings.current
     var selected by remember { mutableStateOf(emptySet<String>()) }
+    // the layer new things go into; picking something makes its layer the one
+    var active by remember { mutableStateOf(history.current.sheets.last().id) }
+    val activeSheet = doc.sheets.firstOrNull { it.id == active } ?: doc.sheets.last()
     val picked = doc.layers.filter { it.id in selected }
     // on a phone: which panel shows under the canvas; picking a layer brings up its settings
     var panel by remember { mutableStateOf(PANEL_LAYERS) }
-    LaunchedEffect(selected) { if (selected.isNotEmpty()) panel = PANEL_PROPS }
+    LaunchedEffect(selected) {
+        if (selected.isNotEmpty()) panel = PANEL_PROPS
+        history.current.layers.lastOrNull { it.id in selected }?.let { active = it.sheet }
+    }
     // on a computer: what the left column shows, and which side columns are open
     var left by remember { mutableStateOf(LEFT_LAYERS) }
     var showLeft by remember { mutableStateOf(true) }
@@ -378,7 +392,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
             Store.saveThumbnail(meta.id, encodePng(renderDoc(d, images.toMap(), min(s, 1f)) { words.text(it) }))
         }
     }
-    fun commit(d: ImageDoc) { history.commit(d); save(history.current) }
+    fun commit(d: ImageDoc) { history.commit(d.tidy("$sheetWord 1")); save(history.current) }
     fun undo() { history.undo(); save(history.current) }
     fun redo() { history.redo(); save(history.current) }
     fun change(id: String, f: (Layer) -> Layer) = commit(history.current.update(id, f))
@@ -421,7 +435,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 if (got == null) { failed += p.substringAfterLast('\\').substringAfterLast('/'); continue }
                 images[got.first] = got.second
                 val added = newLayer(got.first, got.second, d, .6f)
-                d = d.copy(layers = d.layers + added)
+                d = d.copy(layers = d.layers + added.copy(sheet = activeSheet.id))
                 last = added.id
             }
             importError = if (failed.isEmpty()) "" else notPicture + failed.joinToString(", ")
@@ -437,7 +451,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
             nowMillis().toString(36) + d.layers.size, name, "", d.width / 2f, d.height / 2f, w, h,
             kind = KIND_SHAPE, shape = shape, corner = corner, lockRatio = shape != SHAPE_LINE,
         )
-        commit(d.copy(layers = d.layers + l))
+        commit(d.copy(layers = d.layers + l.copy(sheet = activeSheet.id)))
         selected = setOf(l.id)
     }
 
@@ -475,7 +489,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 kind = KIND_TEXT, text = spec,
             )
         }
-        commit(d.copy(layers = d.layers + l))
+        commit(d.copy(layers = d.layers + l.copy(sheet = activeSheet.id)))
         // the pen keeps drawing; anything else is picked, ready to set up
         if (tool != TOOL_PEN) {
             selected = setOf(l.id)
@@ -500,6 +514,43 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
             val name = withContext(Dispatchers.IO) { runCatching { Fonts.add(path) }.getOrNull() }
             if (name == null) importError = noFont else apply(name)
         }
+    }
+
+    /** A new empty layer above the one in use, made the one in use. */
+    fun addSheet() {
+        val d = history.current
+        val id = "s" + nowMillis().toString(36)
+        var n = d.sheets.size + 1
+        while (d.sheets.any { it.name == "$sheetWord $n" }) n++
+        val at = d.sheets.indexOfFirst { it.id == activeSheet.id } + 1
+        commit(d.copy(sheets = d.sheets.take(at) + Sheet(id, "$sheetWord $n") + d.sheets.drop(at)))
+        active = id
+        selected = emptySet()
+    }
+    fun changeSheet(id: String, f: (Sheet) -> Sheet) = commit(history.current.copy(sheets = history.current.sheets.map { if (it.id == id) f(it) else it }))
+    /** Layer [id] moved [by] places up (+) or down (-) the stack. */
+    fun moveSheet(id: String, by: Int) {
+        val list = history.current.sheets.toMutableList()
+        val i = list.indexOfFirst { it.id == id }
+        val to = (i + by).coerceIn(0, list.size - 1)
+        if (i < 0 || to == i) return
+        list.add(to, list.removeAt(i))
+        commit(history.current.copy(sheets = list))
+    }
+    /** Layer [id] and everything in it gone; the last layer stays, emptied. */
+    fun deleteSheet(id: String) {
+        val d = history.current
+        val left = d.layers.filter { it.sheet != id }
+        selected = selected.filter { s -> left.any { it.id == s } }.toSet()
+        if (d.sheets.size == 1) { commit(d.copy(layers = left)); return }
+        commit(d.copy(sheets = d.sheets.filter { it.id != id }, layers = left))
+    }
+    /** The picked things put on top of layer [sheet]. */
+    fun moveToSheet(sheet: String) {
+        val d = history.current
+        val moving = d.layers.filter { it.id in selected }.map { it.copy(sheet = sheet) }
+        commit(d.copy(layers = d.layers.filter { it.id !in selected } + moving))
+        active = sheet
     }
 
     fun deleteSelected() {
@@ -585,10 +636,15 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
             if (importError.isNotEmpty()) ErrorStrip(importError) { importError = "" }
             @Composable
             fun layers(modifier: Modifier) = LayersPanel(
-                doc, images, selected,
+                doc, images, selected, activeSheet.id,
                 onSelect = { id -> selected = if (multi) (if (id in selected) selected - id else selected + id) else setOf(id); focus.requestFocus() },
                 onAdd = ::addPictures,
                 onToggle = { id -> change(id) { it.copy(visible = !it.visible) } },
+                onActive = { active = it; selected = emptySet() },
+                onNewSheet = ::addSheet,
+                onSheet = ::changeSheet,
+                onMoveSheet = ::moveSheet,
+                onDeleteSheet = ::deleteSheet,
                 modifier = modifier,
             )
             @Composable
@@ -622,12 +678,14 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 onPreview = ::preview,
                 onChange = ::change,
                 onOrder = { id, to ->
-                    val list = doc.layers.toMutableList()
-                    val i = list.indexOfFirst { it.id == id }
-                    val l = list.removeAt(i)
-                    list.add(to.coerceIn(0, list.size), l)
-                    commit(doc.copy(layers = list))
+                    // the order within its layer
+                    val d = history.current
+                    val l = d.layers.first { it.id == id }
+                    val mates = d.layers.filter { it.sheet == l.sheet && it.id != id }.toMutableList()
+                    mates.add(to.coerceIn(0, mates.size), l)
+                    commit(d.copy(layers = d.layers.filter { it.sheet != l.sheet } + mates))
                 },
+                onMoveTo = ::moveToSheet,
                 onDuplicate = ::duplicateSelected,
                 onDelete = ::deleteSelected,
                 onGroup = ::groupSelected,
@@ -783,50 +841,152 @@ internal fun ShapesPanel(onAdd: (shape: Int, corner: Float, name: String) -> Uni
     }
 }
 
+/**
+ * The layers, top one first, like Photoshop's: each holds any number of things, listed under it when it is open.
+ * The eye hides a whole layer, the lock stops its things being clicked or moved on the canvas. New things go into
+ * [active]. A bar left of a thing marks the members of a group.
+ */
 @Composable
-internal fun LayersPanel(doc: ImageDoc, images: Map<String, ImageBitmap>, selected: Set<String>, onSelect: (String) -> Unit, onAdd: () -> Unit, onToggle: (String) -> Unit, modifier: Modifier = Modifier.width(240.dp)) {
+internal fun LayersPanel(
+    doc: ImageDoc,
+    images: Map<String, ImageBitmap>,
+    selected: Set<String>,
+    active: String,
+    onSelect: (String) -> Unit,
+    onAdd: () -> Unit,
+    onToggle: (String) -> Unit,
+    onActive: (String) -> Unit = {},
+    onNewSheet: () -> Unit = {},
+    onSheet: (String, (Sheet) -> Sheet) -> Unit = { _, _ -> },
+    onMoveSheet: (String, Int) -> Unit = { _, _ -> },
+    onDeleteSheet: (String) -> Unit = {},
+    modifier: Modifier = Modifier.width(240.dp),
+) {
+    // closed layers, by id: every layer starts open
+    var closed by remember { mutableStateOf(emptySet<String>()) }
+    var renaming by remember { mutableStateOf<Sheet?>(null) }
     Column(modifier.fillMaxHeight().background(Palette.panel)) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("${doc.layers.size} ชั้น", "${doc.layers.size} layers"), style = MaterialTheme.typography.labelMedium, color = Palette.textFaint)
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("${doc.sheets.size} เลเยอร์", "${doc.sheets.size} layers"), style = MaterialTheme.typography.labelMedium, color = Palette.textFaint)
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = onAdd) {
-                Icon(Icons.Outlined.AddPhotoAlternate, null, Modifier.size(17.dp))
-                Gap(6)
-                Text(tr("เพิ่มรูป", "Add picture"))
-            }
+            ToolButton(Icons.Outlined.AddPhotoAlternate, tr("เพิ่มรูปลงเลเยอร์ที่เลือก", "Add a picture to the layer in use"), onAdd)
+            ToolButton(Icons.Outlined.Add, tr("เลเยอร์ใหม่", "New layer"), onNewSheet)
         }
-        if (doc.layers.isEmpty()) {
-            Text(
-                tr("ยังว่างอยู่ กด \"เพิ่มรูป\" หรือเลือกจากแถบรูปทรง", "Nothing here yet. Use \"Add picture\" or pick from Shapes."),
-                style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(16.dp),
-            )
-        }
-        // Top layer first, like every editor's layer list. A bar on the left marks the layers of a group.
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
-            items(doc.layers.reversed(), key = { it.id }) { l ->
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                        .background(if (l.id in selected) Palette.hover else Color.Transparent)
-                        .clickable { onSelect(l.id) }.padding(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.width(3.dp).height(30.dp).clip(RoundedCornerShape(2.dp)).background(if (l.gid.isNotEmpty()) Palette.image else Color.Transparent))
-                    Gap(5)
-                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(5.dp)).background(Palette.ground), contentAlignment = Alignment.Center) {
-                        LayerThumb(l, images)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+            for ((n, s) in doc.sheets.withIndex().reversed()) {
+                val open = s.id !in closed
+                val things = doc.layers.filter { it.sheet == s.id }.reversed()
+                item(key = "sheet-" + s.id) {
+                    var menu by remember { mutableStateOf(false) }
+                    val on = s.id == active
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(8.dp))
+                            .background(if (on) Palette.accent.copy(alpha = .14f) else Palette.raised)
+                            .border(1.dp, if (on) Palette.accent.copy(alpha = .6f) else Color.Transparent, RoundedCornerShape(8.dp))
+                            .clickable { onActive(s.id) }.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ToolButton(
+                            if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                            if (open) tr("ย่อ", "Collapse") else tr("ขยาย", "Expand"),
+                            { closed = if (open) closed + s.id else closed - s.id },
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                s.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = if (s.visible) Palette.text else Palette.textFaint,
+                            )
+                            Text(tr("${things.size} ชิ้น", "${things.size} items"), style = MaterialTheme.typography.labelSmall, color = Palette.textFaint)
+                        }
+                        ToolButton(
+                            if (s.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                            if (s.visible) tr("ซ่อนเลเยอร์", "Hide layer") else tr("แสดงเลเยอร์", "Show layer"),
+                            { onSheet(s.id) { it.copy(visible = !it.visible) } },
+                        )
+                        ToolButton(
+                            if (s.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                            if (s.locked) tr("ปลดล็อก", "Unlock") else tr("ล็อก (คลิกบนผืนผ้าใบไม่โดน)", "Lock (the canvas ignores it)"),
+                            { onSheet(s.id) { it.copy(locked = !it.locked) } },
+                            selected = s.locked,
+                        )
+                        Box {
+                            ToolButton(Icons.Outlined.MoreVert, tr("เพิ่มเติม", "More"), { menu = true })
+                            DropdownMenu(menu, { menu = false }, containerColor = Palette.panel) {
+                                DropdownMenuItem({ Text(tr("เปลี่ยนชื่อ", "Rename")) }, { menu = false; renaming = s })
+                                DropdownMenuItem({ Text(tr("ย้ายขึ้น", "Move up")) }, { menu = false; onMoveSheet(s.id, 1) }, enabled = n < doc.sheets.size - 1)
+                                DropdownMenuItem({ Text(tr("ย้ายลง", "Move down")) }, { menu = false; onMoveSheet(s.id, -1) }, enabled = n > 0)
+                                DropdownMenuItem(
+                                    { Text(if (doc.sheets.size > 1) tr("ลบเลเยอร์และของข้างใน", "Delete layer and its items") else tr("ล้างของในเลเยอร์", "Empty the layer"), color = Palette.danger) },
+                                    { menu = false; onDeleteSheet(s.id) },
+                                    enabled = doc.sheets.size > 1 || things.isNotEmpty(),
+                                )
+                            }
+                        }
                     }
-                    Gap(10)
+                }
+                if (open && things.isEmpty()) item(key = "empty-" + s.id) {
                     Text(
-                        l.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = if (l.visible) Palette.text else Palette.textFaint, modifier = Modifier.weight(1f),
-                    )
-                    ToolButton(
-                        if (l.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                        if (l.visible) tr("ซ่อน", "Hide") else tr("แสดง", "Show"),
-                        { onToggle(l.id) },
+                        tr("ว่าง · ของที่วาดหรือเพิ่มจะลงเลเยอร์ที่เลือกอยู่", "Empty · new things go into the layer in use"),
+                        style = MaterialTheme.typography.labelSmall, color = Palette.textFaint, modifier = Modifier.padding(start = 40.dp, top = 6.dp, bottom = 6.dp),
                     )
                 }
+                if (open) items(things, key = { it.id }) { l ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 20.dp).clip(RoundedCornerShape(8.dp))
+                            .background(if (l.id in selected) Palette.hover else Color.Transparent)
+                            .clickable { onSelect(l.id) }.padding(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.width(3.dp).height(28.dp).clip(RoundedCornerShape(2.dp)).background(if (l.gid.isNotEmpty()) Palette.image else Color.Transparent))
+                        Gap(5)
+                        Box(Modifier.size(32.dp).clip(RoundedCornerShape(5.dp)).background(Palette.ground), contentAlignment = Alignment.Center) {
+                            LayerThumb(l, images)
+                        }
+                        Gap(8)
+                        Text(
+                            l.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = if (l.visible && s.visible) Palette.text else Palette.textFaint, modifier = Modifier.weight(1f),
+                        )
+                        ToolButton(
+                            if (l.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                            if (l.visible) tr("ซ่อน", "Hide") else tr("แสดง", "Show"),
+                            { onToggle(l.id) },
+                        )
+                    }
+                }
             }
+        }
+    }
+    renaming?.let { s ->
+        var name by remember(s.id) { mutableStateOf(s.name) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            containerColor = Palette.panel,
+            title = { Text(tr("เปลี่ยนชื่อเลเยอร์", "Rename layer")) },
+            text = { OutlinedTextField(name, { name = it }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { renaming = null; if (name.isNotBlank()) onSheet(s.id) { it.copy(name = name.trim()) } }) { Text(tr("ตกลง", "OK")) } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text(tr("ยกเลิก", "Cancel")) } },
+        )
+    }
+}
+
+/** A button naming the layer [current] (none: the picked things are in several) and a menu to move them to another. */
+@Composable
+private fun SheetPicker(doc: ImageDoc, current: String, onMoveTo: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Outlined.Layers, null, Modifier.size(16.dp))
+            Gap(8)
+            Text(doc.sheets.firstOrNull { it.id == current }?.name ?: tr("หลายเลเยอร์", "Several layers"), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
+        }
+        DropdownMenu(open, { open = false }, containerColor = Palette.panel) {
+            Text(tr("ย้ายไปเลเยอร์", "Move to layer"), style = MaterialTheme.typography.labelSmall, color = Palette.textFaint, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+            for (s in doc.sheets.reversed()) DropdownMenuItem(
+                { Text(s.name, color = if (s.id == current) Palette.accent else Palette.text) },
+                { open = false; if (s.id != current) onMoveTo(s.id) },
+            )
         }
     }
 }
@@ -1006,7 +1166,7 @@ internal fun CanvasArea(
                     val p0 = (down.position - origin) / scale
                     val d0 = docNow
                     val sel0 = selNow
-                    val chosen = d0.layers.filter { it.id in sel0 && it.visible }
+                    val chosen = d0.layers.filter { it.id in sel0 && d0.editable(it) }
                     var mode = DRAG_NONE
                     var corner = Offset.Zero
                     var box = Frame(Offset.Zero, 0f, 0f, 0f)
@@ -1019,7 +1179,7 @@ internal fun CanvasArea(
                     }
                     var hitLayer: Layer? = null
                     if (mode == DRAG_NONE) {
-                        val hl = d0.layers.lastOrNull { it.visible && hit(it, p0) }
+                        val hl = d0.layers.lastOrNull { d0.editable(it) && hit(it, p0) }
                         hitLayer = hl
                         if (hl != null) {
                             val unit = d0.unitOf(hl)
@@ -1029,7 +1189,7 @@ internal fun CanvasArea(
                             }
                             val now = if (hl.id in sel0) sel0 else unit
                             onSelect(now)
-                            moving = d0.layers.filter { it.id in now && it.visible }
+                            moving = d0.layers.filter { it.id in now && d0.editable(it) }
                             box = frameOf(moving)
                             mode = DRAG_MOVE
                         } else if (chosen.size > 1 && !additive && abs(p0.x - box.c.x) <= box.w / 2f && abs(p0.y - box.c.y) <= box.h / 2f) {
@@ -1062,7 +1222,7 @@ internal fun CanvasArea(
                         if (mode == DRAG_BOX) {
                             val r = Rect(min(p0.x, p.x), min(p0.y, p.y), max(p0.x, p.x), max(p0.y, p.y))
                             marquee = r
-                            val touched = d0.layers.filter { it.visible && bounds(listOf(it)).overlaps(r) }.flatMap { d0.unitOf(it) }.toSet()
+                            val touched = d0.layers.filter { d0.editable(it) && bounds(listOf(it)).overlaps(r) }.flatMap { d0.unitOf(it) }.toSet()
                             onSelect(if (additive) sel0 + touched else touched)
                             continue
                         }
@@ -1155,7 +1315,7 @@ internal fun CanvasArea(
                 val pts = corners(f).map { origin + it.first * scale }
                 drawPath(Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }, color, style = Stroke(width))
             }
-            val chosen = doc.layers.filter { it.id in selected && it.visible }
+            val chosen = doc.layers.filter { it.id in selected && doc.shown(it) }
             if (chosen.isNotEmpty()) {
                 if (chosen.size > 1) for (l in chosen) outline(frameOf(l), Palette.accent.copy(alpha = .55f), 1.dp.toPx())
                 val f = frameOf(chosen)
@@ -1217,6 +1377,7 @@ internal fun PropertiesPanel(
     onUngroup: () -> Unit,
     onCrop: (String) -> Unit,
     onCutout: (String) -> Unit,
+    onMoveTo: (String) -> Unit = {},
     art: OverlayArt = OverlayArt(),
     restyle: (Layer, TextSpec) -> Layer = { l, s -> l.copy(text = s) },
     onAddFont: ((String) -> Unit) -> Unit = {},
@@ -1268,6 +1429,7 @@ internal fun PropertiesPanel(
                 if (oneGroup) tr("กรุ๊ป · ${picked.size} ชิ้น", "Group · ${picked.size} items") else tr("เลือก ${picked.size} ชิ้น", "${picked.size} picked"),
                 style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp),
             )
+            PanelSection(tr("อยู่ในเลเยอร์", "In layer")) { SheetPicker(doc, picked.map { it.sheet }.distinct().singleOrNull() ?: "", onMoveTo) }
             PanelSection(tr("ทั้งชุด", "All of them")) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (!oneGroup) ActionRow(Icons.Outlined.GroupWork, tr("จัดกลุ่ม (Ctrl+G)", "Group (Ctrl+G)")) { onGroup() }
@@ -1385,10 +1547,13 @@ internal fun PropertiesPanel(
             }
         }
         PanelDivider()
+        PanelSection(tr("อยู่ในเลเยอร์", "In layer")) { SheetPicker(doc, layer.sheet, onMoveTo) }
+        PanelDivider()
         PanelSection(tr("ลำดับชั้น", "Order")) {
-            val i = doc.layers.indexOfFirst { it.id == id }
+            val mates = doc.layers.filter { it.sheet == layer.sheet }
+            val i = mates.indexOfFirst { it.id == id }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { onOrder(id, i + 1) }, enabled = i < doc.layers.size - 1, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
+                OutlinedButton(onClick = { onOrder(id, i + 1) }, enabled = i < mates.size - 1, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
                     Icon(Icons.Outlined.FlipToFront, null, Modifier.size(16.dp)); Gap(6); Text(tr("ขึ้นหน้า", "Forward"))
                 }
                 OutlinedButton(onClick = { onOrder(id, i - 1) }, enabled = i > 0, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
@@ -1396,7 +1561,7 @@ internal fun PropertiesPanel(
                 }
             }
             Row {
-                TextButton(onClick = { onOrder(id, doc.layers.size) }, enabled = i < doc.layers.size - 1) { Text(tr("หน้าสุด", "To front")) }
+                TextButton(onClick = { onOrder(id, mates.size) }, enabled = i < mates.size - 1) { Text(tr("หน้าสุด", "To front")) }
                 TextButton(onClick = { onOrder(id, 0) }, enabled = i > 0) { Text(tr("หลังสุด", "To back")) }
             }
         }

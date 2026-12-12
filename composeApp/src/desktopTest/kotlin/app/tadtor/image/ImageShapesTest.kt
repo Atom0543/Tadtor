@@ -204,4 +204,35 @@ class ImageShapesTest {
             assertEquals(TOOL_TEXT, made.last().first)
         }
     }
+
+    @Test
+    fun layersHoldManyThingsAndHideOrLockTogether() {
+        // a doc from before layers: everything lands in one layer, in the order it had
+        val old = ImageDoc(100, 100, 0, listOf(Layer("a", "a", "", 50f, 50f, 100f, 100f, kind = KIND_SHAPE, fill = 0xFFFF0000), Layer("b", "b", "", 50f, 50f, 20f, 20f, kind = KIND_SHAPE, fill = 0xFF00FF00)))
+        val one = old.tidy("เลเยอร์ 1")
+        assertEquals(listOf("เลเยอร์ 1"), one.sheets.map { it.name })
+        assertEquals(listOf("a", "b"), one.layers.map { it.id })
+        assertTrue(one.layers.all { it.sheet == one.sheets[0].id })
+        // a second layer under the first: its things draw first, whatever order they were added in
+        val two = one.copy(sheets = listOf(Sheet("under", "ล่าง")) + one.sheets, layers = one.layers + Layer("c", "c", "", 50f, 50f, 100f, 100f, kind = KIND_SHAPE, fill = 0xFF0000FF, sheet = "under")).tidy()
+        assertEquals(listOf("c", "a", "b"), two.layers.map { it.id })
+        val px = IntArray(100 * 100)
+        renderDoc(two, emptyMap(), 1f).readPixels(px)
+        assertEquals(0xFFFF0000.toInt(), px[5 * 100 + 5], "the top layer covers the one under it")
+        // hiding the top layer hides both its things and shows the layer under
+        val hidden = two.copy(sheets = two.sheets.map { if (it.id == "under") it else it.copy(visible = false) })
+        renderDoc(hidden, emptyMap(), 1f).readPixels(px)
+        assertEquals(0xFF0000FF.toInt(), px[50 * 100 + 50])
+        assertTrue(!hidden.shown(hidden.layers.first { it.id == "b" }))
+        // a locked layer can't be clicked, a hidden one neither
+        val locked = two.copy(sheets = two.sheets.map { it.copy(locked = it.id == "under") })
+        assertTrue(!locked.editable(locked.layers.first { it.id == "c" }))
+        assertTrue(locked.editable(locked.layers.first { it.id == "a" }))
+        // grouping across layers puts the group in the topmost member's layer
+        val g = two.group(setOf("c", "b"), "g").tidy()
+        assertTrue(g.layers.filter { it.gid == "g" }.all { it.sheet == one.sheets[0].id })
+        // and the layers survive saving
+        val back = app.tadtor.json.decodeFromString(ImageDoc.serializer(), app.tadtor.json.encodeToString(ImageDoc.serializer(), hidden))
+        assertEquals(hidden, back)
+    }
 }

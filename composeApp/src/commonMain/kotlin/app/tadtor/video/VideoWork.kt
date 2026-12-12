@@ -132,7 +132,7 @@ fun importImageProject(from: ProjectMeta, toId: String, cw: Int, ch: Int, images
 fun ungroup(o: Overlay, projectId: String, images: MutableMap<String, ImageBitmap>): List<Overlay> {
     val g = o.group ?: return listOf(o)
     val words = OverlayArt()
-    return g.layers.filter { it.visible && (it.kind != KIND_PICTURE || images[it.src] != null) }.mapIndexed { i, l ->
+    return g.layers.filter { g.shown(it) && (it.kind != KIND_PICTURE || images[it.src] != null) }.mapIndexed { i, l ->
         // an outline or a pen line reaches half its width past the box, a shadow as far as it is moved: the picture is made that much bigger
         val pad = if (l.kind == KIND_INK || (l.kind == KIND_SHAPE && (l.stroke ushr 24) != 0L)) l.strokeWidth
         else if (l.kind == KIND_TEXT && (l.shadow ushr 24) != 0L) 2f * max(abs(l.shadowX), abs(l.shadowY))

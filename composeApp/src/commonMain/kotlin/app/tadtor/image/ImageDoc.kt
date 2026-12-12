@@ -90,7 +90,13 @@ data class Layer(
     val shadowX: Float = 0f,
     val shadowY: Float = 0f,
     val ink: List<Float> = emptyList(),
+    // the id of the [Sheet] this lies in
+    val sheet: String = "",
 )
+
+/** A layer of the doc, like Photoshop's: it holds any number of things and hides or locks them all at once. */
+@Serializable
+data class Sheet(val id: String, val name: String, val visible: Boolean = true, val locked: Boolean = false)
 
 /** An image project. [background] is ARGB; 0 means transparent. Layers are drawn first to last (last on top). */
 @Serializable
@@ -99,7 +105,31 @@ data class ImageDoc(
     val height: Int,
     val background: Long = 0xFFFFFFFF,
     val layers: List<Layer> = emptyList(),
+    // bottom first; every layer lies in one of them
+    val sheets: List<Sheet> = emptyList(),
 ) {
+    /** The [Sheet] [l] lies in. */
+    fun sheetOf(l: Layer): Sheet? = sheets.firstOrNull { it.id == l.sheet }
+
+    /** [l] is drawn: it and its sheet are both shown. */
+    fun shown(l: Layer) = l.visible && sheetOf(l)?.visible != false
+
+    /** [l] can be clicked and moved: shown and its sheet not locked. */
+    fun editable(l: Layer) = shown(l) && sheetOf(l)?.locked != true
+
+    /**
+     * This doc with at least one sheet (one called [first] holds everything of a doc made before sheets), each thing
+     * in a sheet that exists (else the top one), and the things in sheet order, bottom sheet first.
+     */
+    fun tidy(first: String = "เลเยอร์ 1"): ImageDoc {
+        val ss = sheets.ifEmpty { listOf(Sheet("s1", first)) }
+        val ids = ss.map { it.id }.toSet()
+        val fixed = layers.map { if (it.sheet in ids) it else it.copy(sheet = ss.last().id) }
+        val sorted = ss.flatMap { s -> fixed.filter { it.sheet == s.id } }
+        if (ss == sheets && sorted == layers) return this
+        return copy(sheets = ss, layers = sorted)
+    }
+
     fun update(id: String, change: (Layer) -> Layer) = copy(layers = layers.map { if (it.id == id) change(it) else it })
 
     /** Every layer in [ids] changed by [change]. */
@@ -110,7 +140,9 @@ data class ImageDoc(
 
     /** [ids] made one group called [gid], their layers moved next to each other where the topmost one was. */
     fun group(ids: Set<String>, gid: String): ImageDoc {
-        val members = layers.filter { it.id in ids }.map { it.copy(gid = gid) }
+        val topSheet = layers.lastOrNull { it.id in ids }?.sheet ?: ""
+        // a group lies in one sheet: the one its topmost member was in
+        val members = layers.filter { it.id in ids }.map { it.copy(gid = gid, sheet = topSheet) }
         if (members.size < 2) return this
         val top = layers.indexOfLast { it.id in ids }
         val before = layers.take(top + 1).filter { it.id !in ids }
@@ -263,6 +295,7 @@ fun shapePath(shape: Int, w: Float, h: Float, corner: Float): Path {
 fun DrawScope.drawDoc(doc: ImageDoc, images: Map<String, ImageBitmap>, text: (TextSpec) -> ImageBitmap? = { null }) {
     if (doc.background != 0L) drawRect(Color(doc.background.toInt()), size = Size(doc.width.toFloat(), doc.height.toFloat()))
     for (l in doc.layers) {
+        if (!doc.shown(l)) continue
         if (l.kind == KIND_SHAPE) drawShapeLayer(l)
         else if (l.kind == KIND_INK) drawInkLayer(l)
         else if (l.kind == KIND_TEXT) l.text?.let(text)?.let { drawTextLayer(l, it) }

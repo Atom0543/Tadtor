@@ -70,7 +70,7 @@ fun previewPlace(w: Float, h: Float, cw: Int, ch: Int, zoom: Float, pan: Offset)
 }
 
 /** The zoom and pan after zooming [z] times more about point [c]: the part of the frame under [c] stays there. */
-private fun zoomAbout(w: Float, h: Float, cw: Int, ch: Int, zoom: Float, pan: Offset, z: Float, c: Offset): Pair<Float, Offset> {
+internal fun zoomAbout(w: Float, h: Float, cw: Int, ch: Int, zoom: Float, pan: Offset, z: Float, c: Offset): Pair<Float, Offset> {
     val (s, o) = previewPlace(w, h, cw, ch, zoom, pan)
     val nz = (zoom * z).coerceIn(ZOOM_MIN, ZOOM_MAX)
     val ns = s * nz / zoom

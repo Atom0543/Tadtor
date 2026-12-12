@@ -1,0 +1,149 @@
+package app.tadtor.image
+
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerKeyboardModifiers
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.use
+import app.tadtor.LANG_TH
+import app.tadtor.TadtorTheme
+import app.tadtor.json
+import app.tadtor.video.previewPlace
+import kotlinx.serialization.decodeFromString
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** Shapes, groups and the canvas view of the image editor. */
+class ImageShapesTest {
+    @Test
+    fun projectFromBeforeShapesStillOpens() {
+        // a layer as 0.2.26 saved it: none of the shape or group keys
+        val old = """{"width":640,"height":480,"background":4294967295,"layers":[{"id":"a","name":"รูป","src":"x.png","x":320.0,"y":240.0,"w":100.0,"h":80.0,"rotation":0.0,"opacity":1.0,"flipH":false,"flipV":false,"visible":true,"lockRatio":true,"cropL":0.0,"cropT":0.0,"cropR":1.0,"cropB":1.0}]}"""
+        val d = json.decodeFromString<ImageDoc>(old)
+        val l = d.layers.single()
+        assertEquals(KIND_PICTURE, l.kind)
+        assertEquals("", l.gid)
+        assertEquals("x.png", l.src)
+    }
+
+    @Test
+    fun shapesExportAsDrawn() {
+        val doc = ImageDoc(
+            200, 100, 0,
+            listOf(
+                Layer("r", "r", "", 50f, 50f, 60f, 60f, kind = KIND_SHAPE, shape = SHAPE_RECT, fill = 0xFFFF0000),
+                Layer("c", "c", "", 150f, 50f, 60f, 60f, kind = KIND_SHAPE, shape = SHAPE_CIRCLE, fill = 0xFF0000FF),
+                Layer("o", "o", "", 100f, 90f, 40f, 10f, kind = KIND_SHAPE, shape = SHAPE_RECT, fill = 0L, stroke = 0xFF00FF00, strokeWidth = 2f),
+            ),
+        )
+        val out = renderDoc(doc, emptyMap(), 1f)
+        fun at(x: Int, y: Int): Int { val px = IntArray(1); out.readPixels(px, startX = x, startY = y, width = 1, height = 1); return px[0] }
+        assertEquals(0xFFFF0000.toInt(), at(50, 50), "inside the red square")
+        assertEquals(0xFFFF0000.toInt(), at(22, 22), "a square fills its corners")
+        assertEquals(0xFF0000FF.toInt(), at(150, 50), "inside the blue circle")
+        assertEquals(0, at(123, 23) ushr 24, "a circle leaves its box's corners clear")
+        assertEquals(0, at(100, 90) ushr 24, "an outline with no fill is clear inside")
+        assertEquals(0xFF00FF00.toInt(), at(100, 85), "the outline itself is drawn")
+    }
+
+    @Test
+    fun groupsStayTogether() {
+        val d = ImageDoc(
+            100, 100, 0,
+            listOf(Layer("a", "a", "", 10f, 10f, 5f, 5f), Layer("b", "b", "", 20f, 20f, 5f, 5f), Layer("c", "c", "", 30f, 30f, 5f, 5f)),
+        )
+        val g = d.group(setOf("a", "c"), "g")
+        assertEquals(listOf("b", "a", "c"), g.layers.map { it.id }, "members sit together where the top one was")
+        assertEquals(setOf("a", "c"), g.unitOf(g.layers[1]))
+        assertEquals(setOf("b"), g.unitOf(g.layers[0]))
+        assertTrue(g.ungroup(setOf("a")).layers.all { it.gid.isEmpty() })
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun wheelScrollsCtrlZoomsAndBoxPicksAGroupThatMovesTogether() {
+        var doc by mutableStateOf(
+            ImageDoc(
+                1000, 600, 0xFFFFFFFF,
+                listOf(
+                    Layer("a", "a", "", 200f, 200f, 100f, 100f, kind = KIND_SHAPE, gid = "g"),
+                    Layer("b", "b", "", 400f, 200f, 100f, 100f, kind = KIND_SHAPE, gid = "g"),
+                    Layer("c", "c", "", 800f, 450f, 100f, 100f, kind = KIND_SHAPE),
+                ),
+            ),
+        )
+        var selected by mutableStateOf(emptySet<String>())
+        var zoom by mutableStateOf(1f)
+        var pan by mutableStateOf(Offset.Zero)
+        val w = 900f
+        val h = 600f
+        ImageComposeScene(w.toInt(), h.toInt(), Density(1f)) {
+            TadtorTheme(LANG_TH) {
+                CanvasArea(
+                    doc, emptyMap(), selected, zoom, pan, false, false, Modifier.fillMaxSize(),
+                    onSelect = { selected = it }, onView = { z, p -> zoom = z; pan = p }, onPreview = { doc = it }, onCommit = {},
+                )
+            }
+        }.use { scene ->
+            var clock = 0L
+            fun frame() { clock += 16_000_000L; scene.render(clock) }
+            frame()
+            fun screen(x: Float, y: Float): Offset { val (s, o) = previewPlace(w, h, 1000, 600, zoom, pan); return o + Offset(x, y) * s }
+
+            // a plain wheel does not zoom
+            scene.sendPointerEvent(PointerEventType.Scroll, Offset(450f, 300f), scrollDelta = Offset(0f, -1f)); frame()
+            assertEquals(1f, zoom)
+            // Ctrl+wheel zooms about the pointer
+            val at = Offset(300f, 250f)
+            val (s0, o0) = previewPlace(w, h, 1000, 600, zoom, pan)
+            val spot = (at - o0) / s0
+            val ctrl = PointerKeyboardModifiers(isCtrlPressed = true)
+            repeat(5) { scene.sendPointerEvent(PointerEventType.Scroll, at, scrollDelta = Offset(0f, -1f), keyboardModifiers = ctrl); frame() }
+            assertTrue(zoom > 1.8f, "zoomed only to $zoom")
+            val (s1, o1) = previewPlace(w, h, 1000, 600, zoom, pan)
+            assertTrue((o1 + spot * s1 - at).getDistance() < 1f, "the spot under the pointer moved")
+            // now the wheel scrolls the view down
+            val y0 = pan.y
+            scene.sendPointerEvent(PointerEventType.Scroll, at, scrollDelta = Offset(0f, 1f)); frame()
+            assertTrue(pan.y < y0, "the wheel did not scroll (${pan.y} vs $y0)")
+            scene.sendPointerEvent(PointerEventType.Press, Offset(450f, 300f)); frame()
+            scene.sendPointerEvent(PointerEventType.Release, Offset(450f, 300f)); frame()
+
+            // back to fit, then drag a box on empty canvas over "a" only: the whole group comes with it
+            zoom = 1f; pan = Offset.Zero; selected = emptySet(); frame()
+            val from = screen(120f, 120f)
+            val to = screen(230f, 260f)
+            scene.sendPointerEvent(PointerEventType.Press, from); frame()
+            scene.sendPointerEvent(PointerEventType.Move, (from + to) / 2f); frame()
+            scene.sendPointerEvent(PointerEventType.Move, to); frame()
+            scene.sendPointerEvent(PointerEventType.Release, to); frame()
+            assertEquals(setOf("a", "b"), selected)
+
+            // dragging "b" moves both by the same amount and leaves "c" alone
+            val grab = screen(400f, 200f)
+            val (s, _) = previewPlace(w, h, 1000, 600, zoom, pan)
+            scene.sendPointerEvent(PointerEventType.Press, grab); frame()
+            scene.sendPointerEvent(PointerEventType.Move, grab + Offset(10f, 10f)); frame()
+            scene.sendPointerEvent(PointerEventType.Move, grab + Offset(50f, 30f)); frame()
+            scene.sendPointerEvent(PointerEventType.Release, grab + Offset(50f, 30f)); frame()
+            val a = doc.layers.first { it.id == "a" }
+            val b = doc.layers.first { it.id == "b" }
+            assertTrue(abs(a.x - (200f + 50f / s)) < .5f && abs(b.x - (400f + 50f / s)) < .5f, "a=${a.x} b=${b.x}")
+            assertEquals(450f, doc.layers.first { it.id == "c" }.y)
+
+            // a click on a member of the picked group picks that member alone
+            scene.sendPointerEvent(PointerEventType.Press, screen(a.x, a.y)); frame()
+            scene.sendPointerEvent(PointerEventType.Release, screen(a.x, a.y)); frame()
+            assertEquals(setOf("a"), selected)
+        }
+    }
+}

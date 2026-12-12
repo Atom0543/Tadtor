@@ -76,6 +76,39 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed as ctrlHeld
+import androidx.compose.ui.input.pointer.isShiftPressed as shiftHeld
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.GroupWork
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LayersClear
+import androidx.compose.material.icons.outlined.LibraryAddCheck
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
+import app.tadtor.ColorRow
+import app.tadtor.video.ZOOM_MAX
+import app.tadtor.video.ZOOM_MIN
+import app.tadtor.video.previewPlace
+import app.tadtor.video.zoomAbout
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.pow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -142,6 +175,7 @@ private const val DRAG_NONE = 0
 private const val DRAG_MOVE = 1
 private const val DRAG_RESIZE = 2
 private const val DRAG_ROTATE = 3
+private const val DRAG_BOX = 4
 
 @Composable
 fun ImageEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Unit) {
@@ -265,10 +299,22 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
     val history = remember(meta.id) { History(initial) }
     val doc = history.current
     val settings = LocalSettings.current
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    val picked = doc.layers.filter { it.id in selected }
     // on a phone: which panel shows under the canvas; picking a layer brings up its settings
     var panel by remember { mutableStateOf(PANEL_LAYERS) }
-    LaunchedEffect(selected) { if (selected != null) panel = PANEL_PROPS }
+    LaunchedEffect(selected) { if (selected.isNotEmpty()) panel = PANEL_PROPS }
+    // on a computer: what the left column shows, and which side columns are open
+    var left by remember { mutableStateOf(LEFT_LAYERS) }
+    var showLeft by remember { mutableStateOf(true) }
+    var showRight by remember { mutableStateOf(true) }
+    // taps add to the selection instead of replacing it (a phone has no Ctrl)
+    var multi by remember { mutableStateOf(false) }
+    // Space held: a drag moves the view
+    var spaceHeld by remember { mutableStateOf(false) }
+    var zoom by remember { mutableStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(doc.width, doc.height) { zoom = 1f; pan = Offset.Zero }
     var cropping by remember { mutableStateOf<String?>(null) }
     var importError by remember { mutableStateOf("") }
     var exportOpen by remember { mutableStateOf(false) }
@@ -290,8 +336,9 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
     )
 
     // Load every picture the doc uses (once each).
-    LaunchedEffect(doc.layers.map { it.src }.toSet()) {
-        for (src in doc.layers.map { it.src }.distinct()) {
+    val sources = doc.layers.filter { it.kind == KIND_PICTURE }.map { it.src }.toSet()
+    LaunchedEffect(sources) {
+        for (src in sources) {
             if (src !in images) withContext(Dispatchers.IO) { runCatching { readBytes(Store.assetPath(meta.id, src)).toImageBitmap() }.getOrNull() }?.let { images[src] = it }
         }
     }
@@ -342,53 +389,129 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
             if (paths.isEmpty()) return@launch
             var d = history.current
             val failed = mutableListOf<String>()
+            var last = ""
             for (p in paths) {
                 val got = withContext(Dispatchers.IO) { runCatching { importPicture(meta.id, p) }.getOrNull() }
                 if (got == null) { failed += p.substringAfterLast('\\').substringAfterLast('/'); continue }
                 images[got.first] = got.second
                 val added = newLayer(got.first, got.second, d, .6f)
                 d = d.copy(layers = d.layers + added)
-                selected = added.id
+                last = added.id
             }
             importError = failed.joinToString(", ")
-            if (d !== history.current) commit(d)
+            if (d !== history.current) { commit(d); selected = setOf(last) }
         }
+    }
+
+    /** A new [shape] layer in the middle of the canvas, about a third of its size. */
+    fun addShape(shape: Int, corner: Float, name: String) {
+        val d = history.current
+        val (w, h) = shapeBox(shape, min(d.width, d.height) * .3f)
+        val l = Layer(
+            nowMillis().toString(36) + d.layers.size, name, "", d.width / 2f, d.height / 2f, w, h,
+            kind = KIND_SHAPE, shape = shape, corner = corner, lockRatio = shape != SHAPE_LINE,
+        )
+        commit(d.copy(layers = d.layers + l))
+        selected = setOf(l.id)
+    }
+
+    fun deleteSelected() {
+        if (selected.isEmpty()) return
+        commit(history.current.copy(layers = history.current.layers.filter { it.id !in selected }))
+        selected = emptySet()
+    }
+
+    /** Copies of the selection just above it, a little down and right; copied groups become new groups. */
+    fun duplicateSelected() {
+        val d = history.current
+        val from = d.layers.filter { it.id in selected }
+        if (from.isEmpty()) return
+        val stamp = nowMillis().toString(36)
+        val gids = from.map { it.gid }.filter { it.isNotEmpty() }.distinct().associateWith { "$stamp-$it" }
+        val copies = from.mapIndexed { i, l -> l.copy(id = "$stamp-c$i", x = l.x + 24f, y = l.y + 24f, gid = gids[l.gid] ?: "") }
+        val top = d.layers.indexOfLast { it.id in selected }
+        commit(d.copy(layers = d.layers.take(top + 1) + copies + d.layers.drop(top + 1)))
+        selected = copies.map { it.id }.toSet()
+    }
+
+    fun groupSelected() { if (selected.size > 1) commit(history.current.group(selected, nowMillis().toString(36))) }
+    fun ungroupSelected() { if (history.current.layers.any { it.id in selected && it.gid.isNotEmpty() }) commit(history.current.ungroup(selected)) }
+    fun zoomBy(f: Float) {
+        val z = (zoom * f).coerceIn(ZOOM_MIN, ZOOM_MAX)
+        pan = pan * (z / zoom)
+        zoom = z
     }
 
     LaunchedEffect(Unit) { focus.requestFocus() }
 
-    Column(
-        Modifier.fillMaxSize().background(Palette.ground)
-            .focusRequester(focus).focusable()
-            .onKeyEvent { e ->
-                val a = settings.actionOf(e)
-                if (a == SC_UNDO) { undo(); true }
-                else if (a == SC_REDO || a == SC_REDO2) { redo(); true }
-                else if (a == SC_DELETE && selected != null) { commit(doc.copy(layers = doc.layers.filter { it.id != selected })); selected = null; true }
-                else false
-            },
-    ) {
-        BackBar(meta.name, onBack, dot = typeColor(meta.type), onTitle = onTitle) {
-            ToolButton(Icons.AutoMirrored.Outlined.Undo, tr("ย้อนกลับ (Ctrl+Z)", "Undo (Ctrl+Z)"), ::undo, enabled = history.canUndo)
-            ToolButton(Icons.AutoMirrored.Outlined.Redo, tr("ทำซ้ำ (Ctrl+Y)", "Redo (Ctrl+Y)"), ::redo, enabled = history.canRedo)
-            Gap(12)
-            Button(onClick = { exportOpen = true }) { Text(tr("ส่งออก", "Export")) }
-            Gap(8)
-        }
-        if (importError.isNotEmpty()) ErrorStrip(tr("เปิดไฟล์นี้เป็นรูปไม่ได้: ", "Could not open as a picture: ") + importError) { importError = "" }
-        @Composable
-        fun layers(modifier: Modifier) = LayersPanel(doc, images, selected, onSelect = { selected = it; focus.requestFocus() }, onAdd = ::addPictures, onToggle = { id -> change(id) { it.copy(visible = !it.visible) } }, modifier = modifier)
-        @Composable
-        fun canvas(modifier: Modifier) = CanvasArea(
-            doc, images, selected,
-            modifier = modifier,
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val small = compact
+        Column(
+            Modifier.fillMaxSize().background(Palette.ground)
+                .focusRequester(focus).focusable()
+                .onKeyEvent { e ->
+                    val down = e.type == KeyEventType.KeyDown
+                    val a = settings.actionOf(e)
+                    if (e.key == Key.Spacebar) { spaceHeld = down; true }
+                    else if (a == SC_UNDO) { undo(); true }
+                    else if (a == SC_REDO || a == SC_REDO2) { redo(); true }
+                    else if (a == SC_DELETE && selected.isNotEmpty()) { deleteSelected(); true }
+                    else if (down && e.isCtrlPressed && e.key == Key.G) { if (e.isShiftPressed) ungroupSelected() else groupSelected(); true }
+                    else if (down && e.isCtrlPressed && (e.key == Key.Equals || e.key == Key.Plus || e.key == Key.NumPadAdd)) { zoomBy(1.25f); true }
+                    else if (down && e.isCtrlPressed && (e.key == Key.Minus || e.key == Key.NumPadSubtract)) { zoomBy(1 / 1.25f); true }
+                    else if (down && e.isCtrlPressed && (e.key == Key.Zero || e.key == Key.NumPad0)) { zoom = 1f; pan = Offset.Zero; true }
+                    else false
+                },
+        ) {
+            BackBar(meta.name, onBack, dot = typeColor(meta.type), onTitle = onTitle) {
+                if (small) {
+                    ToolButton(Icons.Outlined.LibraryAddCheck, tr("เลือกหลายชิ้น", "Select several"), { multi = !multi }, selected = multi)
+                } else {
+                    ToolButton(
+                        Icons.Outlined.Layers, if (showLeft) tr("ซ่อนแถบเลเยอร์", "Hide the layers bar") else tr("แสดงแถบเลเยอร์", "Show the layers bar"),
+                        { showLeft = !showLeft }, selected = showLeft,
+                    )
+                    ToolButton(
+                        Icons.Outlined.Tune, if (showRight) tr("ซ่อนแถบปรับแต่ง", "Hide the settings bar") else tr("แสดงแถบปรับแต่ง", "Show the settings bar"),
+                        { showRight = !showRight }, selected = showRight,
+                    )
+                }
+                val open = showLeft || showRight
+                ToolButton(
+                    if (open) Icons.Outlined.Fullscreen else Icons.Outlined.FullscreenExit,
+                    if (open) tr("ซ่อนแถบทั้งหมด", "Hide every bar") else tr("แสดงแถบทั้งหมด", "Show every bar"),
+                    { showLeft = !open; showRight = !open },
+                )
+                Gap(12)
+                ToolButton(Icons.AutoMirrored.Outlined.Undo, tr("ย้อนกลับ (Ctrl+Z)", "Undo (Ctrl+Z)"), ::undo, enabled = history.canUndo)
+                ToolButton(Icons.AutoMirrored.Outlined.Redo, tr("ทำซ้ำ (Ctrl+Y)", "Redo (Ctrl+Y)"), ::redo, enabled = history.canRedo)
+                Gap(12)
+                Button(onClick = { exportOpen = true }) { Text(tr("ส่งออก", "Export")) }
+                Gap(8)
+            }
+            if (importError.isNotEmpty()) ErrorStrip(tr("เปิดไฟล์นี้เป็นรูปไม่ได้: ", "Could not open as a picture: ") + importError) { importError = "" }
+            @Composable
+            fun layers(modifier: Modifier) = LayersPanel(
+                doc, images, selected,
+                onSelect = { id -> selected = if (multi) (if (id in selected) selected - id else selected + id) else setOf(id); focus.requestFocus() },
+                onAdd = ::addPictures,
+                onToggle = { id -> change(id) { it.copy(visible = !it.visible) } },
+                modifier = modifier,
+            )
+            @Composable
+            fun shapes(modifier: Modifier) = ShapesPanel(::addShape, modifier)
+            @Composable
+            fun canvas(modifier: Modifier) = CanvasArea(
+                doc, images, selected, zoom, pan, spaceHeld, multi,
+                modifier = modifier,
                 onSelect = { selected = it; focus.requestFocus() },
+                onView = { z, p -> zoom = z; pan = p },
                 onPreview = { history.preview(it) },
                 onCommit = { history.commitPreview(); save(history.current) },
-        )
-        @Composable
-        fun properties(modifier: Modifier) = PropertiesPanel(
-            doc, doc.layers.firstOrNull { it.id == selected },
+            )
+            @Composable
+            fun properties(modifier: Modifier) = PropertiesPanel(
+                doc, picked,
                 onDoc = ::commit,
                 onPreview = ::preview,
                 onChange = ::change,
@@ -399,35 +522,45 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                     list.add(to.coerceIn(0, list.size), l)
                     commit(doc.copy(layers = list))
                 },
-                onDuplicate = { l ->
-                    val copy = l.copy(id = nowMillis().toString(36) + "c", x = l.x + 24f, y = l.y + 24f)
-                    val i = doc.layers.indexOfFirst { it.id == l.id }
-                    commit(doc.copy(layers = doc.layers.toMutableList().apply { add(i + 1, copy) }))
-                    selected = copy.id
-                },
-                onDelete = { id -> commit(doc.copy(layers = doc.layers.filter { it.id != id })); selected = null },
+                onDuplicate = ::duplicateSelected,
+                onDelete = ::deleteSelected,
+                onGroup = ::groupSelected,
+                onUngroup = ::ungroupSelected,
                 onCrop = { cropping = it },
-            onCutout = ::cutout,
-            modifier = modifier,
-        )
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            if (compact) {
-                // a phone: the canvas on top; under it either the layers or the settings, switched by two tabs
+                onCutout = ::cutout,
+                modifier = modifier,
+            )
+            if (small) {
+                // a phone: the canvas on top; under it the layers, the shapes or the settings, switched by three tabs
                 Column(Modifier.fillMaxSize()) {
                     canvas(Modifier.weight(1f).fillMaxWidth())
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
-                    Row(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PanelTab(tr("เลเยอร์", "Layers"), panel == PANEL_LAYERS, Modifier.weight(1f)) { panel = PANEL_LAYERS }
-                        PanelTab(tr("ปรับแต่ง", "Adjust"), panel == PANEL_PROPS, Modifier.weight(1f)) { panel = PANEL_PROPS }
+                    if (showLeft || showRight) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.line))
+                        Row(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PanelTab(tr("เลเยอร์", "Layers"), panel == PANEL_LAYERS, Modifier.weight(1f)) { panel = PANEL_LAYERS }
+                            PanelTab(tr("รูปทรง", "Shapes"), panel == PANEL_SHAPES, Modifier.weight(1f)) { panel = PANEL_SHAPES }
+                            PanelTab(tr("ปรับแต่ง", "Adjust"), panel == PANEL_PROPS, Modifier.weight(1f)) { panel = PANEL_PROPS }
+                        }
+                        val rest = Modifier.weight(.9f).fillMaxWidth()
+                        if (panel == PANEL_LAYERS) layers(rest) else if (panel == PANEL_SHAPES) shapes(rest) else properties(rest)
                     }
-                    if (panel == PANEL_LAYERS) layers(Modifier.weight(.9f).fillMaxWidth()) else properties(Modifier.weight(.9f).fillMaxWidth())
                 }
             } else Row(Modifier.fillMaxSize()) {
-                layers(Modifier.width(240.dp))
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                if (showLeft) {
+                    Column(Modifier.width(240.dp).fillMaxHeight().background(Palette.panel)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PanelTab(tr("เลเยอร์", "Layers"), left == LEFT_LAYERS, Modifier.weight(1f)) { left = LEFT_LAYERS }
+                            PanelTab(tr("รูปทรง", "Shapes"), left == LEFT_SHAPES, Modifier.weight(1f)) { left = LEFT_SHAPES }
+                        }
+                        if (left == LEFT_LAYERS) layers(Modifier.weight(1f).fillMaxWidth()) else shapes(Modifier.weight(1f).fillMaxWidth())
+                    }
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                }
                 canvas(Modifier.weight(1f))
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
-                properties(Modifier.width(280.dp))
+                if (showRight) {
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.line))
+                    properties(Modifier.width(280.dp))
+                }
             }
         }
     }
@@ -474,11 +607,77 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
     }
 }
 
+/** The shapes the shapes panel offers, in its order, each with the corner rounding it starts with. */
+private val shapeChoices = listOf(
+    SHAPE_RECT to 0f, SHAPE_RECT to .2f, SHAPE_CIRCLE to 0f, SHAPE_TRIANGLE to 0f, SHAPE_STAR to 0f, SHAPE_HEXAGON to 0f,
+    SHAPE_LINE to 0f, SHAPE_ARROW to 0f, SHAPE_HEART to 0f, SHAPE_BUBBLE to 0f, SHAPE_BANNER to 0f, SHAPE_RING to 0f,
+)
+
 @Composable
-internal fun LayersPanel(doc: ImageDoc, images: Map<String, ImageBitmap>, selected: String?, onSelect: (String?) -> Unit, onAdd: () -> Unit, onToggle: (String) -> Unit, modifier: Modifier = Modifier.width(240.dp)) {
+private fun shapeName(shape: Int, corner: Float): String =
+    if (shape == SHAPE_RECT && corner > 0f) tr("มุมมน", "Rounded")
+    else if (shape == SHAPE_RECT) tr("สี่เหลี่ยม", "Rectangle")
+    else if (shape == SHAPE_CIRCLE) tr("วงกลม", "Circle")
+    else if (shape == SHAPE_TRIANGLE) tr("สามเหลี่ยม", "Triangle")
+    else if (shape == SHAPE_STAR) tr("ดาว", "Star")
+    else if (shape == SHAPE_HEXAGON) tr("หกเหลี่ยม", "Hexagon")
+    else if (shape == SHAPE_LINE) tr("เส้น", "Line")
+    else if (shape == SHAPE_ARROW) tr("ลูกศร", "Arrow")
+    else if (shape == SHAPE_HEART) tr("หัวใจ", "Heart")
+    else if (shape == SHAPE_BUBBLE) tr("คำพูด", "Speech")
+    else if (shape == SHAPE_BANNER) tr("ป้าย", "Banner")
+    else tr("วงแหวน", "Ring")
+
+/** The size a new [shape] starts at, [b] being its usual side. */
+private fun shapeBox(shape: Int, b: Float): Pair<Float, Float> =
+    if (shape == SHAPE_LINE) b * 1.4f to max(4f, b * .05f)
+    else if (shape == SHAPE_ARROW) b * 1.3f to b * .6f
+    else if (shape == SHAPE_BANNER) b * 1.5f to b * .5f
+    else if (shape == SHAPE_BUBBLE) b * 1.2f to b
+    else b to b
+
+/** [shape] drawn as large as fits in the box, keeping its [ratio] (width over height). */
+@Composable
+private fun ShapeThumb(shape: Int, corner: Float, fill: Long, stroke: Long, strokeWidth: Float, ratio: Float, modifier: Modifier) {
+    Canvas(modifier) {
+        val w = min(size.width, size.height * ratio)
+        val h = w / ratio
+        withTransform({ translate((size.width - w) / 2f, (size.height - h) / 2f) }) {
+            drawShape(shape, Size(w, h), corner, fill, stroke, strokeWidth)
+        }
+    }
+}
+
+/** The shapes to put on the canvas; a tap adds one as a new layer. */
+@Composable
+internal fun ShapesPanel(onAdd: (shape: Int, corner: Float, name: String) -> Unit, modifier: Modifier) {
+    Column(modifier.fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Text(tr("แตะรูปทรงเพื่อวางลงบนผืนผ้าใบ", "Tap a shape to put it on the canvas"), style = MaterialTheme.typography.bodySmall, color = Palette.textFaint)
+        Spacer(Modifier.height(10.dp))
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((shape, corner) in shapeChoices) {
+                val name = shapeName(shape, corner)
+                val (w, h) = shapeBox(shape, 1f)
+                Column(
+                    Modifier.width(68.dp).clip(RoundedCornerShape(8.dp)).background(Palette.raised)
+                        .clickable { onAdd(shape, corner, name) }.padding(vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ShapeThumb(shape, corner, 0xFFD8DAE0, 0L, 0f, w / h, Modifier.size(34.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Text(name, style = MaterialTheme.typography.labelSmall, color = Palette.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LayersPanel(doc: ImageDoc, images: Map<String, ImageBitmap>, selected: Set<String>, onSelect: (String) -> Unit, onAdd: () -> Unit, onToggle: (String) -> Unit, modifier: Modifier = Modifier.width(240.dp)) {
     Column(modifier.fillMaxHeight().background(Palette.panel)) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("เลเยอร์", "Layers"), style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("${doc.layers.size} ชั้น", "${doc.layers.size} layers"), style = MaterialTheme.typography.labelMedium, color = Palette.textFaint)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onAdd) {
                 Icon(Icons.Outlined.AddPhotoAlternate, null, Modifier.size(17.dp))
@@ -488,21 +687,29 @@ internal fun LayersPanel(doc: ImageDoc, images: Map<String, ImageBitmap>, select
         }
         if (doc.layers.isEmpty()) {
             Text(
-                tr("ยังไม่มีรูป กด \"เพิ่มรูป\" เพื่อวางรูปลงบนผืนผ้าใบ", "No pictures yet. Use \"Add picture\" to place one on the canvas."),
+                tr("ยังว่างอยู่ กด \"เพิ่มรูป\" หรือเลือกจากแถบรูปทรง", "Nothing here yet. Use \"Add picture\" or pick from Shapes."),
                 style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(16.dp),
             )
         }
-        // Top layer first, like every editor's layer list.
+        // Top layer first, like every editor's layer list. A bar on the left marks the layers of a group.
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
             items(doc.layers.reversed(), key = { it.id }) { l ->
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                        .background(if (l.id == selected) Palette.hover else Color.Transparent)
+                        .background(if (l.id in selected) Palette.hover else Color.Transparent)
                         .clickable { onSelect(l.id) }.padding(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(Modifier.width(3.dp).height(30.dp).clip(RoundedCornerShape(2.dp)).background(if (l.gid.isNotEmpty()) Palette.image else Color.Transparent))
+                    Gap(5)
                     Box(Modifier.size(36.dp).clip(RoundedCornerShape(5.dp)).background(Palette.ground), contentAlignment = Alignment.Center) {
-                        images[l.src]?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                        if (l.kind == KIND_SHAPE) {
+                            val clear = (l.fill ushr 24) == 0L
+                            ShapeThumb(
+                                l.shape, l.corner, l.fill, if (clear) 0xFFB0B3BA else l.stroke, if (clear) 3f else 0f,
+                                l.w / l.h, Modifier.size(26.dp),
+                            )
+                        } else images[l.src]?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                     }
                     Gap(10)
                     Text(
@@ -525,9 +732,27 @@ private fun rot(v: Offset, deg: Float): Offset {
     return Offset(v.x * cos(r) - v.y * sin(r), v.x * sin(r) + v.y * cos(r))
 }
 
-/** Corners of the layer's box in canvas pixels, clockwise from top-left, plus their local signs. */
-private fun corners(l: Layer): List<Pair<Offset, Offset>> = listOf(Offset(-1f, -1f), Offset(1f, -1f), Offset(1f, 1f), Offset(-1f, 1f)).map { s ->
-    Offset(l.x, l.y) + rot(Offset(s.x * l.w / 2f, s.y * l.h / 2f), l.rotation) to s
+/** A box on the canvas: centre [c], size [w]x[h], turned [rot] degrees. */
+private data class Frame(val c: Offset, val w: Float, val h: Float, val rot: Float)
+
+private fun frameOf(l: Layer) = Frame(Offset(l.x, l.y), l.w, l.h, l.rotation)
+
+/** Corners of [f] in canvas pixels, clockwise from top-left, plus their local signs. */
+private fun corners(f: Frame): List<Pair<Offset, Offset>> = listOf(Offset(-1f, -1f), Offset(1f, -1f), Offset(1f, 1f), Offset(-1f, 1f)).map { s ->
+    f.c + rot(Offset(s.x * f.w / 2f, s.y * f.h / 2f), f.rot) to s
+}
+
+/** The upright box round [ls]. */
+private fun bounds(ls: List<Layer>): Rect {
+    val pts = ls.flatMap { l -> corners(frameOf(l)).map { it.first } }
+    return Rect(pts.minOf { it.x }, pts.minOf { it.y }, pts.maxOf { it.x }, pts.maxOf { it.y })
+}
+
+/** The frame drawn round [ls]: one layer's own turned box, or the upright box round several. */
+private fun frameOf(ls: List<Layer>): Frame {
+    if (ls.size == 1) return frameOf(ls[0])
+    val r = bounds(ls)
+    return Frame(r.center, r.width, r.height, 0f)
 }
 
 private fun hit(l: Layer, p: Offset): Boolean {
@@ -535,76 +760,187 @@ private fun hit(l: Layer, p: Offset): Boolean {
     return abs(q.x) <= l.w / 2f && abs(q.y) <= l.h / 2f
 }
 
+/**
+ * The canvas, zoomed [zoom] times (1 fits it) and moved [pan] off the middle; [onView] asks for another view.
+ * The wheel scrolls (Shift: sideways), Ctrl+wheel zooms about the pointer, two fingers zoom, and a drag moves the
+ * view while [panning] (Space held), with the middle button, or with a finger on empty canvas.
+ * A click picks a layer and the rest of its group; Ctrl, Shift or [multi] add to the selection instead, and a mouse
+ * drag on empty canvas draws a box that picks what it touches. The selection moves, sizes and turns as one.
+ * Clicking a member of the picked group again picks that member alone.
+ */
 @Composable
 internal fun CanvasArea(
     doc: ImageDoc,
     images: Map<String, ImageBitmap>,
-    selected: String?,
+    selected: Set<String>,
+    zoom: Float,
+    pan: Offset,
+    panning: Boolean,
+    multi: Boolean,
     modifier: Modifier,
-    onSelect: (String?) -> Unit,
+    onSelect: (Set<String>) -> Unit,
+    onView: (zoom: Float, pan: Offset) -> Unit,
     onPreview: (ImageDoc) -> Unit,
     onCommit: () -> Unit,
 ) {
     val docNow by rememberUpdatedState(doc)
     val selNow by rememberUpdatedState(selected)
+    val zoomNow by rememberUpdatedState(zoom)
+    val panNow by rememberUpdatedState(pan)
+    val panningNow by rememberUpdatedState(panning)
+    val multiNow by rememberUpdatedState(multi)
     var guideX by remember { mutableStateOf(false) }
     var guideY by remember { mutableStateOf(false) }
+    // the box being dragged out, in canvas pixels
+    var marquee by remember { mutableStateOf<Rect?>(null) }
     BoxWithConstraints(modifier.fillMaxHeight().background(Color(0xFF0C0D10)).clipToBounds()) {
-        val pad = 48f
-        val areaW = constraints.maxWidth.toFloat()
-        val areaH = constraints.maxHeight.toFloat()
-        val scale = min((areaW - pad * 2) / doc.width, (areaH - pad * 2) / doc.height)
-        val origin = Offset((areaW - doc.width * scale) / 2f, (areaH - doc.height * scale) / 2f)
+        val w = constraints.maxWidth.toFloat()
+        val h = constraints.maxHeight.toFloat()
+        val cw = doc.width
+        val ch = doc.height
+        val (scale, origin) = previewPlace(w, h, cw, ch, zoom, pan)
+        /** [p] kept to where the canvas can go at zoom [z]. */
+        fun kept(z: Float, p: Offset): Offset {
+            val (s, o) = previewPlace(w, h, cw, ch, z, p)
+            return o - Offset((w - cw * s) / 2f, (h - ch * s) / 2f)
+        }
+        fun zoomBy(f: Float) {
+            val z = (zoom * f).coerceIn(ZOOM_MIN, ZOOM_MAX)
+            onView(z, kept(z, pan * (z / zoom)))
+        }
         val handle = 6.dp
         Canvas(
-            Modifier.fillMaxSize().pointerInput(scale, origin) {
-                val grab = 10.dp.toPx() / scale
+            Modifier.fillMaxSize().pointerInput(w, h, cw, ch) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.type != PointerEventType.Scroll) continue
+                        val c = ev.changes.first()
+                        val d = c.scrollDelta
+                        if (d == Offset.Zero) continue
+                        if (ev.keyboardModifiers.ctrlHeld) {
+                            val (nz, np) = zoomAbout(w, h, cw, ch, zoomNow, panNow, 1.15f.pow(-d.y), c.position)
+                            onView(nz, np)
+                        } else {
+                            val move = if (ev.keyboardModifiers.shiftHeld) Offset(if (d.x != 0f) d.x else d.y, 0f) else d
+                            onView(zoomNow, kept(zoomNow, panNow - move * 48.dp.toPx()))
+                        }
+                        ev.changes.forEach { it.consume() }
+                    }
+                }
+            }.pointerInput(w, h, cw, ch) {
+                /** Two fingers zoom and move the view, or one moves it, until all are lifted. */
+                suspend fun AwaitPointerEventScope.moveView() {
+                    var z = zoomNow
+                    var p = panNow
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.changes.none { it.pressed }) break
+                        val (nz, np) = zoomAbout(w, h, cw, ch, z, p, ev.calculateZoom(), ev.calculateCentroid())
+                        z = nz
+                        p = kept(nz, np + ev.calculatePan())
+                        onView(z, p)
+                        ev.changes.forEach { it.consume() }
+                    }
+                }
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    val first = currentEvent
+                    if (panningNow || first.buttons.isTertiaryPressed) { moveView(); return@awaitEachGesture }
+                    val (scale, origin) = previewPlace(w, h, cw, ch, zoomNow, panNow)
+                    val touch = down.type == PointerType.Touch
+                    val grab = (if (touch) 16 else 10).dp.toPx() / scale
+                    val additive = multiNow || first.keyboardModifiers.ctrlHeld || first.keyboardModifiers.shiftHeld
                     val p0 = (down.position - origin) / scale
                     val d0 = docNow
-                    val sel = d0.layers.firstOrNull { it.id == selNow }
+                    val sel0 = selNow
+                    val chosen = d0.layers.filter { it.id in sel0 && it.visible }
                     var mode = DRAG_NONE
                     var corner = Offset.Zero
-                    var target: Layer? = null
-                    if (sel != null && sel.visible) {
-                        val top = Offset(sel.x, sel.y) + rot(Offset(0f, -sel.h / 2f - 28.dp.toPx() / scale), sel.rotation)
-                        if ((p0 - top).getDistance() <= grab * 1.4f) { mode = DRAG_ROTATE; target = sel }
-                        else corners(sel).firstOrNull { (c, _) -> (p0 - c).getDistance() <= grab }?.let { mode = DRAG_RESIZE; corner = it.second; target = sel }
+                    var box = Frame(Offset.Zero, 0f, 0f, 0f)
+                    var moving = chosen
+                    if (chosen.isNotEmpty() && !additive) {
+                        box = frameOf(chosen)
+                        val top = box.c + rot(Offset(0f, -box.h / 2f - 28.dp.toPx() / scale), box.rot)
+                        if ((p0 - top).getDistance() <= grab * 1.4f) mode = DRAG_ROTATE
+                        else corners(box).firstOrNull { (c, _) -> (p0 - c).getDistance() <= grab }?.let { mode = DRAG_RESIZE; corner = it.second }
                     }
+                    var hitLayer: Layer? = null
                     if (mode == DRAG_NONE) {
-                        target = d0.layers.lastOrNull { it.visible && hit(it, p0) }
-                        mode = if (target != null) DRAG_MOVE else DRAG_NONE
-                        onSelect(target?.id)
+                        val hl = d0.layers.lastOrNull { it.visible && hit(it, p0) }
+                        hitLayer = hl
+                        if (hl != null) {
+                            val unit = d0.unitOf(hl)
+                            if (additive) {
+                                onSelect(if (sel0.containsAll(unit)) sel0 - unit else sel0 + unit)
+                                return@awaitEachGesture
+                            }
+                            val now = if (hl.id in sel0) sel0 else unit
+                            onSelect(now)
+                            moving = d0.layers.filter { it.id in now && it.visible }
+                            box = frameOf(moving)
+                            mode = DRAG_MOVE
+                        } else if (chosen.size > 1 && !additive && abs(p0.x - box.c.x) <= box.w / 2f && abs(p0.y - box.c.y) <= box.h / 2f) {
+                            // between the pieces of a picked set: still drags the set
+                            mode = DRAG_MOVE
+                        } else if (touch) {
+                            if (!additive) onSelect(emptySet())
+                            moveView()
+                            return@awaitEachGesture
+                        } else {
+                            if (!additive) onSelect(emptySet())
+                            mode = DRAG_BOX
+                        }
                     }
-                    val t = target ?: return@awaitEachGesture
-                    val anchor = Offset(t.x, t.y) + rot(Offset(-corner.x * t.w / 2f, -corner.y * t.h / 2f), t.rotation)
+                    val ids = moving.map { it.id }.toSet()
+                    val t = moving.firstOrNull()
+                    val anchor = box.c + rot(Offset(-corner.x * box.w / 2f, -corner.y * box.h / 2f), box.rot)
+                    val a0 = (p0 - box.c).let { atan2(it.y, it.x) }
                     var moved = false
                     while (true) {
                         val ev = awaitPointerEvent()
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!ch.pressed) break
-                        ch.consume()
-                        val p = (ch.position - origin) / scale
+                        // a second finger before anything moved: the two zoom the view instead
+                        if (!moved && ev.changes.count { it.pressed } >= 2) { moveView(); break }
+                        val chg = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!chg.pressed) break
+                        chg.consume()
+                        val p = (chg.position - origin) / scale
                         if (!moved && (p - p0).getDistance() * scale < 2f) continue
                         moved = true
+                        if (mode == DRAG_BOX) {
+                            val r = Rect(min(p0.x, p.x), min(p0.y, p.y), max(p0.x, p.x), max(p0.y, p.y))
+                            marquee = r
+                            val touched = d0.layers.filter { it.visible && bounds(listOf(it)).overlaps(r) }.flatMap { d0.unitOf(it) }.toSet()
+                            onSelect(if (additive) sel0 + touched else touched)
+                            continue
+                        }
+                        if (t == null) break
                         val next = if (mode == DRAG_MOVE) {
-                            var nx = t.x + (p.x - p0.x)
-                            var ny = t.y + (p.y - p0.y)
+                            var dx = p.x - p0.x
+                            var dy = p.y - p0.y
                             val snap = 6.dp.toPx() / scale
-                            guideX = abs(nx - d0.width / 2f) < snap
-                            guideY = abs(ny - d0.height / 2f) < snap
-                            if (guideX) nx = d0.width / 2f
-                            if (guideY) ny = d0.height / 2f
-                            t.copy(x = nx, y = ny)
-                        } else if (mode == DRAG_ROTATE) {
+                            guideX = abs(box.c.x + dx - cw / 2f) < snap
+                            guideY = abs(box.c.y + dy - ch / 2f) < snap
+                            if (guideX) dx = cw / 2f - box.c.x
+                            if (guideY) dy = ch / 2f - box.c.y
+                            d0.updateAll(ids) { it.copy(x = it.x + dx, y = it.y + dy) }
+                        } else if (mode == DRAG_ROTATE && moving.size == 1) {
                             val v = p - Offset(t.x, t.y)
                             var deg = atan2(v.y, v.x) * 180f / PI.toFloat() + 90f
                             deg = ((deg % 360f) + 360f) % 360f
                             val nearest = (deg / 90f).roundToInt() * 90f
                             if (abs(deg - nearest) < 4f) deg = nearest % 360f
-                            t.copy(rotation = deg)
-                        } else {
+                            d0.update(t.id) { it.copy(rotation = deg) }
+                        } else if (mode == DRAG_ROTATE) {
+                            val v = p - box.c
+                            var deg = (atan2(v.y, v.x) - a0) * 180f / PI.toFloat()
+                            val nearest = (deg / 90f).roundToInt() * 90f
+                            if (abs(deg - nearest) < 4f) deg = nearest
+                            d0.updateAll(ids) { l ->
+                                val c = box.c + rot(Offset(l.x, l.y) - box.c, deg)
+                                l.copy(x = c.x, y = c.y, rotation = (((l.rotation + deg) % 360f) + 360f) % 360f)
+                            }
+                        } else if (moving.size == 1) {
                             val d = rot(p - anchor, -t.rotation)
                             var nw = max(4f, corner.x * d.x)
                             var nh = max(4f, corner.y * d.y)
@@ -614,31 +950,45 @@ internal fun CanvasArea(
                                 nh = t.h * s
                             }
                             val c = anchor + rot(Offset(corner.x * nw / 2f, corner.y * nh / 2f), t.rotation)
-                            t.copy(x = c.x, y = c.y, w = nw, h = nh)
+                            d0.update(t.id) { it.copy(x = c.x, y = c.y, w = nw, h = nh) }
+                        } else {
+                            // several: all grow from the far corner by one factor
+                            val d = p - anchor
+                            val s = max(.05f, (corner.x * d.x * box.w + corner.y * d.y * box.h) / (box.w * box.w + box.h * box.h))
+                            d0.updateAll(ids) { l ->
+                                val c = anchor + (Offset(l.x, l.y) - anchor) * s
+                                l.copy(x = c.x, y = c.y, w = l.w * s, h = l.h * s, strokeWidth = l.strokeWidth * s)
+                            }
                         }
-                        onPreview(d0.update(t.id, { next }))
+                        onPreview(next)
                     }
                     guideX = false
                     guideY = false
-                    if (moved) onCommit()
+                    marquee = null
+                    val hl = hitLayer
+                    if (moved && mode != DRAG_BOX) onCommit()
+                    else if (!moved && hl != null && sel0.size > 1 && sel0 == d0.unitOf(hl)) onSelect(setOf(hl.id))
                 }
             },
         ) {
             // drop shadow + checkerboard (transparent) or the background colour
-            val docSize = Size(doc.width * scale, doc.height * scale)
+            val docSize = Size(cw * scale, ch * scale)
             drawRect(Color.Black.copy(alpha = .35f), origin + Offset(0f, 6f), docSize)
             clipRect(origin.x, origin.y, origin.x + docSize.width, origin.y + docSize.height) {
                 if (doc.background == 0L) {
                     val cell = 10.dp.toPx()
                     drawRect(Color(0xFFE9E9EC), origin, docSize)
-                    var y = 0
-                    while (y * cell < docSize.height) {
-                        var x = y % 2
-                        while (x * cell < docSize.width) {
+                    // only the cells that show
+                    val x0 = max(0, floor(-origin.x / cell).toInt())
+                    val y0 = max(0, floor(-origin.y / cell).toInt())
+                    val x1 = min(ceil(docSize.width / cell), ceil((size.width - origin.x) / cell)).toInt()
+                    val y1 = min(ceil(docSize.height / cell), ceil((size.height - origin.y) / cell)).toInt()
+                    for (y in y0 until y1) {
+                        var x = x0 + (x0 + y) % 2
+                        while (x < x1) {
                             drawRect(Color(0xFFC9CACF), Offset(origin.x + x * cell, origin.y + y * cell), Size(cell, cell))
                             x += 2
                         }
-                        y++
                     }
                 }
                 withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) { drawDoc(doc, images) }
@@ -646,49 +996,75 @@ internal fun CanvasArea(
             val guide = Palette.image
             if (guideX) drawLine(guide, Offset(origin.x + docSize.width / 2f, origin.y), Offset(origin.x + docSize.width / 2f, origin.y + docSize.height), 1.dp.toPx())
             if (guideY) drawLine(guide, Offset(origin.x, origin.y + docSize.height / 2f), Offset(origin.x + docSize.width, origin.y + docSize.height / 2f), 1.dp.toPx())
-            val sel = doc.layers.firstOrNull { it.id == selected }
-            if (sel != null && sel.visible) {
-                val pts = corners(sel).map { origin + it.first * scale }
-                val outline = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
-                drawPath(outline, Palette.accent, style = Stroke(1.5.dp.toPx()))
-                val topMid = origin + (Offset(sel.x, sel.y) + rot(Offset(0f, -sel.h / 2f), sel.rotation)) * scale
-                val knob = origin + (Offset(sel.x, sel.y)) * scale + rot(Offset(0f, -sel.h / 2f * scale - 28.dp.toPx()), sel.rotation)
+            fun outline(f: Frame, color: Color, width: Float) {
+                val pts = corners(f).map { origin + it.first * scale }
+                drawPath(Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }, color, style = Stroke(width))
+            }
+            val chosen = doc.layers.filter { it.id in selected && it.visible }
+            if (chosen.isNotEmpty()) {
+                if (chosen.size > 1) for (l in chosen) outline(frameOf(l), Palette.accent.copy(alpha = .55f), 1.dp.toPx())
+                val f = frameOf(chosen)
+                outline(f, Palette.accent, 1.5.dp.toPx())
+                val topMid = origin + (f.c + rot(Offset(0f, -f.h / 2f), f.rot)) * scale
+                val knob = origin + f.c * scale + rot(Offset(0f, -f.h / 2f * scale - 28.dp.toPx()), f.rot)
                 drawLine(Palette.accent, topMid, knob, 1.5.dp.toPx())
                 drawCircle(Color.White, handle.toPx(), knob)
                 drawCircle(Palette.accent, handle.toPx(), knob, style = Stroke(2.dp.toPx()))
-                for (p in pts) {
+                for ((c, _) in corners(f)) {
+                    val p = origin + c * scale
                     drawCircle(Color.White, handle.toPx(), p)
                     drawCircle(Palette.accent, handle.toPx(), p, style = Stroke(2.dp.toPx()))
                 }
             }
+            marquee?.let { r ->
+                val tl = origin + r.topLeft * scale
+                drawRect(Palette.accent.copy(alpha = .12f), tl, r.size * scale)
+                drawRect(Palette.accent, tl, r.size * scale, style = Stroke(1.dp.toPx()))
+            }
         }
-        Text(
-            "${doc.width} × ${doc.height} px · ${(scale * 100).roundToInt()}%",
-            style = MaterialTheme.typography.labelSmall, color = Palette.textFaint,
-            modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
-        )
+        // the canvas size and the zoom: out, the share of real size (a click fits the canvas), in
+        Row(
+            Modifier.align(Alignment.BottomStart).padding(8.dp).clip(RoundedCornerShape(8.dp))
+                .background(Palette.panel.copy(alpha = .92f)).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("${doc.width} × ${doc.height}", style = MaterialTheme.typography.labelSmall, color = Palette.textFaint, modifier = Modifier.padding(horizontal = 6.dp))
+            ToolButton(Icons.Outlined.ZoomOut, tr("ย่อ (Ctrl+-)", "Zoom out (Ctrl+-)"), { zoomBy(1 / 1.25f) }, zoom > ZOOM_MIN)
+            Text(
+                "${(scale * 100).roundToInt()}%",
+                Modifier.clip(RoundedCornerShape(6.dp)).clickable { onView(1f, Offset.Zero) }.padding(horizontal = 6.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium, color = Palette.textDim,
+            )
+            ToolButton(Icons.Outlined.ZoomIn, tr("ขยาย (Ctrl+=)", "Zoom in (Ctrl+=)"), { zoomBy(1.25f) }, zoom < ZOOM_MAX)
+        }
     }
 }
 
 
 private val swatches = listOf(0L, 0xFFFFFFFF, 0xFF111111, 0xFFF4EBDD, 0xFFFFD45E, 0xFFFF7A8A, 0xFF7DB7FF, 0xFF6FD3A0)
 
+/**
+ * Settings for what is picked: the canvas when nothing is, one layer's own settings, or what can be done
+ * to several at once (group them, take a group apart, copy, delete).
+ */
 @Composable
 internal fun PropertiesPanel(
     doc: ImageDoc,
-    layer: Layer?,
+    picked: List<Layer>,
     onDoc: (ImageDoc) -> Unit,
     onPreview: (String, (Layer) -> Layer) -> Unit,
     onChange: (String, (Layer) -> Layer) -> Unit,
     onOrder: (String, Int) -> Unit,
-    onDuplicate: (Layer) -> Unit,
-    onDelete: (String) -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onGroup: () -> Unit,
+    onUngroup: () -> Unit,
     onCrop: (String) -> Unit,
     onCutout: (String) -> Unit,
     modifier: Modifier = Modifier.width(280.dp),
 ) {
     Column(modifier.fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
-        if (layer == null) {
+        if (picked.isEmpty()) {
             Text(tr("ผืนผ้าใบ", "Canvas"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, top = 14.dp))
             PanelSection(tr("ขนาด", "Size")) {
                 Row {
@@ -718,12 +1094,41 @@ internal fun PropertiesPanel(
             }
             PanelDivider()
             Text(
-                tr("คลิกรูปบนผืนผ้าใบเพื่อเลือก ลากเพื่อย้าย ลากมุมเพื่อย่อขยาย ลากจุดด้านบนเพื่อหมุน", "Click a picture to select it. Drag to move, drag a corner to resize, drag the top knob to rotate."),
+                tr(
+                    "คลิกเพื่อเลือก ลากเพื่อย้าย ลากมุมเพื่อย่อขยาย ลากจุดด้านบนเพื่อหมุน\nCtrl/Shift+คลิก หรือลากกรอบบนที่ว่าง เพื่อเลือกหลายชิ้น\nล้อเมาส์เลื่อนดู · Ctrl+ล้อเมาส์ซูม · Space ค้างแล้วลากเพื่อเลื่อน",
+                    "Click to pick, drag to move, drag a corner to resize, drag the top knob to rotate.\nCtrl/Shift+click, or drag a box on empty canvas, to pick several.\nWheel scrolls · Ctrl+wheel zooms · hold Space and drag to move the view.",
+                ),
                 style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(16.dp),
             )
             return@Column
         }
+        if (picked.size > 1) {
+            val g = picked.first().gid
+            val oneGroup = g.isNotEmpty() && picked.all { it.gid == g }
+            Text(
+                if (oneGroup) tr("กรุ๊ป · ${picked.size} ชิ้น", "Group · ${picked.size} items") else tr("เลือก ${picked.size} ชิ้น", "${picked.size} picked"),
+                style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp),
+            )
+            PanelSection(tr("ทั้งชุด", "All of them")) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (!oneGroup) ActionRow(Icons.Outlined.GroupWork, tr("จัดกลุ่ม (Ctrl+G)", "Group (Ctrl+G)")) { onGroup() }
+                    if (picked.any { it.gid.isNotEmpty() }) ActionRow(Icons.Outlined.LayersClear, tr("เลิกกลุ่ม (Ctrl+Shift+G)", "Ungroup (Ctrl+Shift+G)")) { onUngroup() }
+                    ActionRow(Icons.Outlined.ContentCopy, tr("ทำสำเนา", "Duplicate")) { onDuplicate() }
+                    ActionRow(Icons.Outlined.Delete, tr("ลบทั้งหมด", "Delete them"), Palette.danger) { onDelete() }
+                }
+            }
+            Text(
+                tr(
+                    "ลากเพื่อย้ายทั้งชุด ลากมุมกรอบเพื่อย่อขยาย ลากจุดด้านบนเพื่อหมุน\nคลิกชิ้นในกรุ๊ปอีกครั้งเพื่อแก้ทีละชิ้น",
+                    "Drag to move them together, a corner to resize, the top knob to rotate.\nClick a piece of the group again to edit it alone.",
+                ),
+                style = MaterialTheme.typography.bodySmall, color = Palette.textFaint, modifier = Modifier.padding(16.dp),
+            )
+            return@Column
+        }
+        val layer = picked[0]
         val id = layer.id
+        val shape = layer.kind == KIND_SHAPE
         Text(layer.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp))
         PanelSection(tr("ตำแหน่ง", "Position")) {
             Row {
@@ -762,6 +1167,29 @@ internal fun PropertiesPanel(
                 Text(tr("พลิกบน-ล่าง", "Flip V"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
             }
         }
+        if (shape) {
+            PanelDivider()
+            PanelSection(tr("สีพื้น", "Fill")) {
+                ColorRow(layer.fill, { c -> onChange(id) { it.copy(fill = c) } }, tr("ไม่มี", "None"))
+            }
+            PanelSection(tr("เส้นขอบ", "Outline")) {
+                // picking a colour for a line that has no width yet gives it one that shows
+                ColorRow(layer.stroke, { c ->
+                    onChange(id) { it.copy(stroke = c, strokeWidth = if (it.strokeWidth <= 0f && (c ushr 24) != 0L) max(2f, min(it.w, it.h) * .03f) else it.strokeWidth) }
+                }, tr("ไม่มี", "None"))
+                Spacer(Modifier.height(8.dp))
+                NumberField(
+                    tr("หนา", "Width"), layer.strokeWidth, { v -> onPreview(id) { it.copy(strokeWidth = v) } }, { v -> onChange(id) { it.copy(strokeWidth = v) } },
+                    Modifier.fillMaxWidth(), suffix = "px", min = 0f, max = 500f, decimals = 1, step = .5f,
+                )
+            }
+            if (layer.shape == SHAPE_RECT) PanelSection(tr("มุมมน", "Rounded corners")) {
+                NumberField(
+                    tr("มน", "Round"), layer.corner * 200f, { v -> onPreview(id) { it.copy(corner = v / 200f) } }, { v -> onChange(id) { it.copy(corner = v / 200f) } },
+                    Modifier.fillMaxWidth(), suffix = "%", min = 0f, max = 100f,
+                )
+            }
+        }
         PanelDivider()
         PanelSection(tr("ลำดับชั้น", "Order")) {
             val i = doc.layers.indexOfFirst { it.id == id }
@@ -779,13 +1207,15 @@ internal fun PropertiesPanel(
             }
         }
         PanelDivider()
-        PanelSection(tr("รูป", "Picture")) {
+        PanelSection(if (shape) tr("รูปทรง", "Shape") else tr("รูป", "Picture")) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                ActionRow(Icons.Outlined.Crop, tr("ครอปรูป", "Crop")) { onCrop(id) }
-                // the cut-out model runs on Windows only for now
-                ActionRow(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background")) { onCutout(id) }
-                ActionRow(Icons.Outlined.ContentCopy, tr("ทำสำเนา", "Duplicate")) { onDuplicate(layer) }
-                ActionRow(Icons.Outlined.Delete, tr("ลบรูปนี้", "Delete"), Palette.danger) { onDelete(id) }
+                if (!shape) {
+                    ActionRow(Icons.Outlined.Crop, tr("ครอปรูป", "Crop")) { onCrop(id) }
+                    ActionRow(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background")) { onCutout(id) }
+                }
+                if (layer.gid.isNotEmpty()) ActionRow(Icons.Outlined.LayersClear, tr("เลิกกลุ่ม (Ctrl+Shift+G)", "Ungroup (Ctrl+Shift+G)")) { onUngroup() }
+                ActionRow(Icons.Outlined.ContentCopy, tr("ทำสำเนา", "Duplicate")) { onDuplicate() }
+                ActionRow(Icons.Outlined.Delete, if (shape) tr("ลบรูปทรงนี้", "Delete") else tr("ลบรูปนี้", "Delete"), Palette.danger) { onDelete() }
             }
         }
     }
@@ -805,12 +1235,16 @@ private fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
 
 private const val PANEL_LAYERS = 0
 private const val PANEL_PROPS = 1
+private const val PANEL_SHAPES = 2
 
-/** One half of the phone's switch between the layers and the settings. */
+private const val LEFT_LAYERS = 0
+private const val LEFT_SHAPES = 1
+
+/** One tab of a panel switch (the phone's panels under the canvas, the computer's left column). */
 @Composable
 private fun PanelTab(label: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Box(
-        modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).background(if (on) Palette.accent.copy(alpha = .16f) else Color.Transparent)
+        modifier.height(36.dp).clip(RoundedCornerShape(10.dp)).background(if (on) Palette.accent.copy(alpha = .16f) else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) Palette.accent else Palette.textDim) }

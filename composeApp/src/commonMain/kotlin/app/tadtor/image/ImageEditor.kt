@@ -114,6 +114,7 @@ import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.DropdownMenu
@@ -199,6 +200,7 @@ private const val DRAG_MOVE = 1
 private const val DRAG_RESIZE = 2
 private const val DRAG_ROTATE = 3
 private const val DRAG_BOX = 4
+private const val DRAG_END = 5
 
 @Composable
 fun ImageEditor(meta: ProjectMeta, onBack: () -> Unit, onRename: (String) -> Unit) {
@@ -449,7 +451,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
         val (w, h) = shapeBox(shape, min(d.width, d.height) * .3f)
         val l = Layer(
             nowMillis().toString(36) + d.layers.size, name, "", d.width / 2f, d.height / 2f, w, h,
-            kind = KIND_SHAPE, shape = shape, corner = corner, lockRatio = shape != SHAPE_LINE,
+            kind = KIND_SHAPE, shape = shape, corner = corner, lockRatio = true,
         )
         commit(d.copy(layers = d.layers + l.copy(sheet = activeSheet.id)))
         selected = setOf(l.id)
@@ -466,18 +468,13 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
         } else if (tool == TOOL_LINE) {
             // a click alone gives a line a third of the canvas long
             val end = if ((b - a).getDistance() < 4f) a + Offset(min(d.width, d.height) * .3f, 0f) else b
-            val v = end - a
-            val mid = (a + end) / 2f
-            Layer(
-                id, lineName, "", mid.x, mid.y, max(v.getDistance(), pen.width), pen.width, rotation = atan2(v.y, v.x) * 180f / PI.toFloat(),
-                kind = KIND_SHAPE, shape = SHAPE_LINE, fill = pen.color, lockRatio = false,
-            )
+            lineLayer(id, lineName, a, end, pen.color, pen.width)
         } else if (tool == TOOL_SHAPE) {
             val i = shapeChoices.indexOf(pen.shape to pen.corner).coerceAtLeast(0)
             // a click alone gives the shape its usual size there
             val (w, h) = if (abs(b.x - a.x) < 4f && abs(b.y - a.y) < 4f) shapeBox(pen.shape, min(d.width, d.height) * .3f) else abs(b.x - a.x) to abs(b.y - a.y)
             val c = if (abs(b.x - a.x) < 4f && abs(b.y - a.y) < 4f) a else (a + b) / 2f
-            Layer(id, shapeNames[i], "", c.x, c.y, w, h, kind = KIND_SHAPE, shape = pen.shape, corner = pen.corner, lockRatio = pen.shape != SHAPE_LINE)
+            Layer(id, shapeNames[i], "", c.x, c.y, w, h, kind = KIND_SHAPE, shape = pen.shape, corner = pen.corner)
         } else {
             // dark words on a light or clear canvas, light ones on a dark one
             val bg = d.background
@@ -669,7 +666,21 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                     },
                 )
                 ToolRail(pen, { pen = it; focus.requestFocus() }, Modifier.align(Alignment.CenterStart).padding(8.dp))
-                if (pen.tool == TOOL_PEN || pen.tool == TOOL_LINE) PenStrip(pen, { pen = it }, Modifier.align(Alignment.TopCenter).padding(8.dp))
+                // the pen's look while drawing; a picked line's look, changed as it is set
+                val inked = picked.singleOrNull()?.takeIf { it.kind == KIND_LINE || it.kind == KIND_INK }
+                fun thick(l: Layer, v: Float) = l.copy(strokeWidth = v, h = if (l.kind == KIND_LINE) v else l.h)
+                val stripAt = Modifier.align(Alignment.TopCenter).padding(8.dp)
+                if (pen.tool == TOOL_PEN || pen.tool == TOOL_LINE) {
+                    InkStrip(pen.color, pen.width, { pen = pen.copy(color = it) }, { pen = pen.copy(width = it) }, { pen = pen.copy(width = it) }, stripAt)
+                } else if (inked != null) {
+                    InkStrip(
+                        inked.stroke, inked.strokeWidth,
+                        { c -> change(inked.id) { it.copy(stroke = c) } },
+                        { v -> preview(inked.id) { thick(it, v) } },
+                        { v -> change(inked.id) { thick(it, v) } },
+                        stripAt,
+                    )
+                }
             }
             @Composable
             fun properties(modifier: Modifier) = PropertiesPanel(
@@ -776,9 +787,10 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
 }
 
 /** The shapes the shapes panel offers, in its order, each with the corner rounding it starts with. */
+// no line: the tool bar draws a real one
 private val shapeChoices = listOf(
     SHAPE_RECT to 0f, SHAPE_RECT to .2f, SHAPE_CIRCLE to 0f, SHAPE_TRIANGLE to 0f, SHAPE_STAR to 0f, SHAPE_HEXAGON to 0f,
-    SHAPE_LINE to 0f, SHAPE_ARROW to 0f, SHAPE_HEART to 0f, SHAPE_BUBBLE to 0f, SHAPE_BANNER to 0f, SHAPE_RING to 0f,
+    SHAPE_ARROW to 0f, SHAPE_HEART to 0f, SHAPE_BUBBLE to 0f, SHAPE_BANNER to 0f, SHAPE_RING to 0f,
 )
 
 @Composable
@@ -789,7 +801,6 @@ private fun shapeName(shape: Int, corner: Float): String =
     else if (shape == SHAPE_TRIANGLE) tr("สามเหลี่ยม", "Triangle")
     else if (shape == SHAPE_STAR) tr("ดาว", "Star")
     else if (shape == SHAPE_HEXAGON) tr("หกเหลี่ยม", "Hexagon")
-    else if (shape == SHAPE_LINE) tr("เส้น", "Line")
     else if (shape == SHAPE_ARROW) tr("ลูกศร", "Arrow")
     else if (shape == SHAPE_HEART) tr("หัวใจ", "Heart")
     else if (shape == SHAPE_BUBBLE) tr("คำพูด", "Speech")
@@ -798,8 +809,7 @@ private fun shapeName(shape: Int, corner: Float): String =
 
 /** The size a new [shape] starts at, [b] being its usual side. */
 private fun shapeBox(shape: Int, b: Float): Pair<Float, Float> =
-    if (shape == SHAPE_LINE) b * 1.4f to max(4f, b * .05f)
-    else if (shape == SHAPE_ARROW) b * 1.3f to b * .6f
+    if (shape == SHAPE_ARROW) b * 1.3f to b * .6f
     else if (shape == SHAPE_BANNER) b * 1.5f to b * .5f
     else if (shape == SHAPE_BUBBLE) b * 1.2f to b
     else b to b
@@ -1019,8 +1029,10 @@ private fun frameOf(ls: List<Layer>): Frame {
     return Frame(r.center, r.width, r.height, 0f)
 }
 
-private fun hit(l: Layer, p: Offset): Boolean {
+private fun hit(l: Layer, p: Offset, slack: Float = 0f): Boolean {
     val q = rot(p - Offset(l.x, l.y), -l.rotation)
+    // a thin line is easy to miss: it counts [slack] either side
+    if (l.kind == KIND_LINE) return abs(q.x) <= l.w / 2f + slack && abs(q.y) <= max(l.strokeWidth / 2f, slack)
     return abs(q.x) <= l.w / 2f && abs(q.y) <= l.h / 2f
 }
 
@@ -1171,7 +1183,14 @@ internal fun CanvasArea(
                     var corner = Offset.Zero
                     var box = Frame(Offset.Zero, 0f, 0f, 0f)
                     var moving = chosen
-                    if (chosen.isNotEmpty() && !additive) {
+                    val line = chosen.singleOrNull()?.takeIf { it.kind == KIND_LINE }
+                    // the end of a line that stays put while the other is dragged
+                    var fixedEnd = Offset.Zero
+                    if (line != null && !additive) {
+                        val (ea, eb) = lineEnds(line)
+                        if ((p0 - ea).getDistance() <= grab) { mode = DRAG_END; fixedEnd = eb }
+                        else if ((p0 - eb).getDistance() <= grab) { mode = DRAG_END; fixedEnd = ea }
+                    } else if (chosen.isNotEmpty() && !additive) {
                         box = frameOf(chosen)
                         val top = box.c + rot(Offset(0f, -box.h / 2f - 28.dp.toPx() / scale), box.rot)
                         if ((p0 - top).getDistance() <= grab * 1.4f) mode = DRAG_ROTATE
@@ -1179,7 +1198,7 @@ internal fun CanvasArea(
                     }
                     var hitLayer: Layer? = null
                     if (mode == DRAG_NONE) {
-                        val hl = d0.layers.lastOrNull { d0.editable(it) && hit(it, p0) }
+                        val hl = d0.layers.lastOrNull { d0.editable(it) && hit(it, p0, grab) }
                         hitLayer = hl
                         if (hl != null) {
                             val unit = d0.unitOf(hl)
@@ -1236,6 +1255,15 @@ internal fun CanvasArea(
                             if (guideX) dx = cw / 2f - box.c.x
                             if (guideY) dy = ch / 2f - box.c.y
                             d0.updateAll(ids) { it.copy(x = it.x + dx, y = it.y + dy) }
+                        } else if (mode == DRAG_END) {
+                            // one end of a line follows the pointer, the other stays; Shift keeps to steps of 45°
+                            var q = p
+                            if (ev.keyboardModifiers.shiftHeld) {
+                                val v = p - fixedEnd
+                                val a = (atan2(v.y, v.x) / (PI.toFloat() / 4f)).roundToInt() * (PI.toFloat() / 4f)
+                                q = fixedEnd + Offset(cos(a), sin(a)) * v.getDistance()
+                            }
+                            d0.update(t.id) { lineBetween(it, fixedEnd, q) }
                         } else if (mode == DRAG_ROTATE && moving.size == 1) {
                             val v = p - Offset(t.x, t.y)
                             var deg = atan2(v.y, v.x) * 180f / PI.toFloat() + 90f
@@ -1316,7 +1344,16 @@ internal fun CanvasArea(
                 drawPath(Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }, color, style = Stroke(width))
             }
             val chosen = doc.layers.filter { it.id in selected && doc.shown(it) }
-            if (chosen.isNotEmpty()) {
+            val one = chosen.singleOrNull()
+            if (one != null && one.kind == KIND_LINE) {
+                // a line: a handle on each end, nothing else
+                val (ea, eb) = lineEnds(one)
+                for (e in listOf(ea, eb)) {
+                    val p = origin + e * scale
+                    drawCircle(Color.White, handle.toPx(), p)
+                    drawCircle(Palette.accent, handle.toPx(), p, style = Stroke(2.dp.toPx()))
+                }
+            } else if (chosen.isNotEmpty()) {
                 if (chosen.size > 1) for (l in chosen) outline(frameOf(l), Palette.accent.copy(alpha = .55f), 1.dp.toPx())
                 val f = frameOf(chosen)
                 outline(f, Palette.accent, 1.5.dp.toPx())
@@ -1479,10 +1516,12 @@ internal fun PropertiesPanel(
             }
             PanelDivider()
         }
-        if (layer.kind == KIND_INK) {
+        if (layer.kind == KIND_INK || layer.kind == KIND_LINE) {
+            // a line's box is as tall as it is thick
+            fun thick(l: Layer, v: Float) = l.copy(strokeWidth = v, h = if (l.kind == KIND_LINE) v else l.h)
             PanelSection(tr("สีเส้น", "Colour")) { ColorRow(layer.stroke, { c -> onChange(id) { it.copy(stroke = c) } }) }
             PanelSection(tr("ความหนา", "Width")) {
-                NumberField(tr("หนา", "Width"), layer.strokeWidth, { v -> onPreview(id) { it.copy(strokeWidth = v) } }, { v -> onChange(id) { it.copy(strokeWidth = v) } }, Modifier.fillMaxWidth(), suffix = "px", min = 1f, max = 200f)
+                NumberField(tr("หนา", "Width"), layer.strokeWidth, { v -> onPreview(id) { thick(it, v) } }, { v -> onChange(id) { thick(it, v) } }, Modifier.fillMaxWidth(), suffix = "px", min = 1f, max = 200f)
             }
             PanelDivider()
         }
@@ -1493,7 +1532,9 @@ internal fun PropertiesPanel(
                 NumberField("Y", layer.y, { v -> onPreview(id) { it.copy(y = v) } }, { v -> onChange(id) { it.copy(y = v) } }, Modifier.weight(1f))
             }
         }
-        PanelSection(tr("ขนาด", "Size")) {
+        if (layer.kind == KIND_LINE) PanelSection(tr("ความยาว", "Length")) {
+            NumberField(tr("ยาว", "Length"), layer.w, { v -> onPreview(id) { it.copy(w = v) } }, { v -> onChange(id) { it.copy(w = v) } }, Modifier.fillMaxWidth(), suffix = "px", min = 1f)
+        } else PanelSection(tr("ขนาด", "Size")) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val ratio = layer.h / layer.w
                 fun withW(l: Layer, v: Float) = if (l.lockRatio) l.copy(w = v, h = v * ratio) else l.copy(w = v)
@@ -1514,8 +1555,8 @@ internal fun PropertiesPanel(
                 Gap(8)
                 NumberField(tr("ทึบ", "Op"), layer.opacity * 100f, { v -> onPreview(id) { it.copy(opacity = v / 100f) } }, { v -> onChange(id) { it.copy(opacity = v / 100f) } }, Modifier.weight(1f), suffix = "%", min = 0f, max = 100f, step = .5f)
             }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (layer.kind != KIND_LINE) Spacer(Modifier.height(8.dp))
+            if (layer.kind != KIND_LINE) Row(verticalAlignment = Alignment.CenterVertically) {
                 ToolButton(Icons.Outlined.Flip, tr("พลิกแนวนอน", "Flip horizontally"), { onChange(id) { it.copy(flipH = !it.flipH) } }, selected = layer.flipH)
                 Text(tr("พลิกซ้าย-ขวา", "Flip H"), style = MaterialTheme.typography.labelMedium, color = Palette.textDim)
                 Gap(12)
@@ -1567,7 +1608,7 @@ internal fun PropertiesPanel(
         }
         PanelDivider()
         val picture = layer.kind == KIND_PICTURE
-        val kindName = if (picture) tr("รูป", "Picture") else if (shape) tr("รูปทรง", "Shape") else if (layer.kind == KIND_TEXT) tr("ข้อความ", "Text") else tr("เส้นปากกา", "Pen line")
+        val kindName = if (picture) tr("รูป", "Picture") else if (shape) tr("รูปทรง", "Shape") else if (layer.kind == KIND_TEXT) tr("ข้อความ", "Text") else if (layer.kind == KIND_LINE) tr("เส้น", "Line") else tr("เส้นปากกา", "Pen line")
         PanelSection(kindName) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (picture) {
@@ -1639,10 +1680,17 @@ private fun DrawScope.sketch(pts: List<Offset>, pen: Pen) {
     }
 }
 
-/** The tools down the canvas's left side: pick, pen, shapes (a menu of them), straight line, text. */
+/** The tools down the canvas's left side: pick, pen, shapes (a menu of them), straight line, text. It folds to one button. */
 @Composable
 private fun ToolRail(pen: Pen, onPen: (Pen) -> Unit, modifier: Modifier) {
     var shapesOpen by remember { mutableStateOf(false) }
+    var folded by remember { mutableStateOf(false) }
+    if (folded) {
+        Box(modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel.copy(alpha = .95f)).border(1.dp, Palette.line, RoundedCornerShape(12.dp)).padding(4.dp)) {
+            ToolButton(Icons.Outlined.ChevronRight, tr("กางแถบเครื่องมือ", "Unfold the tools"), { folded = false })
+        }
+        return
+    }
     Column(
         modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel.copy(alpha = .95f)).border(1.dp, Palette.line, RoundedCornerShape(12.dp)).padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1668,14 +1716,16 @@ private fun ToolRail(pen: Pen, onPen: (Pen) -> Unit, modifier: Modifier) {
         }
         ToolButton(Icons.Outlined.HorizontalRule, tr("เส้นตรง (Shift: ทีละ 45°)", "Straight line (Shift: 45° steps)"), { onPen(pen.copy(tool = TOOL_LINE)) }, selected = pen.tool == TOOL_LINE)
         ToolButton(Icons.Outlined.Title, tr("ข้อความ", "Text"), { onPen(pen.copy(tool = TOOL_TEXT)) }, selected = pen.tool == TOOL_TEXT)
+        Box(Modifier.padding(vertical = 2.dp).width(24.dp).height(1.dp).background(Palette.line))
+        ToolButton(Icons.Outlined.ChevronLeft, tr("พับแถบเครื่องมือ", "Fold the tools"), { folded = true })
     }
 }
 
 private val inkColors = listOf(0xFF111111, 0xFFFFFFFF, 0xFFFF3B30, 0xFFFF9500, 0xFFFFCC00, 0xFF34C759, 0xFF0A84FF, 0xFFAF52DE)
 
-/** The pen's and the line's colour and width, over the canvas while one of them is the tool. */
+/** A colour and a width, over the canvas: the pen's or the line tool's, or those of the picked line. */
 @Composable
-private fun PenStrip(pen: Pen, onPen: (Pen) -> Unit, modifier: Modifier) {
+private fun InkStrip(color: Long, width: Float, onColor: (Long) -> Unit, onWidthPreview: (Float) -> Unit, onWidth: (Float) -> Unit, modifier: Modifier) {
     Row(
         modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel.copy(alpha = .95f)).border(1.dp, Palette.line, RoundedCornerShape(12.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1683,14 +1733,14 @@ private fun PenStrip(pen: Pen, onPen: (Pen) -> Unit, modifier: Modifier) {
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         for (c in inkColors) {
-            val on = (pen.color and 0xFFFFFF) == (c and 0xFFFFFF)
+            val on = (color and 0xFFFFFF) == (c and 0xFFFFFF)
             Box(
                 Modifier.size(22.dp).clip(CircleShape).background(Color(c.toInt()))
                     .border(if (on) 2.dp else 1.dp, if (on) Palette.accent else Palette.line, CircleShape)
-                    .clickable { onPen(pen.copy(color = c)) },
+                    .clickable { onColor(c) },
             )
         }
-        NumberField(tr("หนา", "W"), pen.width, { onPen(pen.copy(width = it)) }, { onPen(pen.copy(width = it)) }, Modifier.width(84.dp), suffix = "px", min = 1f, max = 200f)
+        NumberField(tr("หนา", "W"), width, onWidthPreview, onWidth, Modifier.width(84.dp), suffix = "px", min = 1f, max = 200f)
     }
 }
 
@@ -1707,6 +1757,8 @@ private fun LayerThumb(l: Layer, images: Map<String, ImageBitmap>) {
                 drawInkLayer(l.copy(x = l.w / 2f, y = l.h / 2f, rotation = 0f, opacity = 1f, strokeWidth = 2.5f / s))
             }
         }
+    } else if (l.kind == KIND_LINE) {
+        Canvas(Modifier.size(26.dp)) { drawLine(Color(l.stroke.toInt()), Offset(3f, size.height - 3f), Offset(size.width - 3f, 3f), 2.5.dp.toPx(), StrokeCap.Round) }
     } else if (l.kind == KIND_TEXT) {
         Icon(Icons.Outlined.Title, null, Modifier.size(22.dp), tint = Palette.textDim)
     } else images[l.src]?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }

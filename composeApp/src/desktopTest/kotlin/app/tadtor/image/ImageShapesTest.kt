@@ -235,4 +235,42 @@ class ImageShapesTest {
         val back = app.tadtor.json.decodeFromString(ImageDoc.serializer(), app.tadtor.json.encodeToString(ImageDoc.serializer(), hidden))
         assertEquals(hidden, back)
     }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun aLineIsTwoEndsThatDragOnTheirOwn() {
+        val line = lineLayer("l", "เส้น", Offset(100f, 300f), Offset(500f, 300f), 0xFFFF0000, 10f)
+        assertEquals(400f, line.w, .01f)
+        assertEquals(10f, line.h, .01f, "its box is as tall as it is thick")
+        val doc = ImageDoc(1000, 600, 0xFFFFFFFF, listOf(line)).tidy()
+        // it draws as a real line of that width, round at the ends
+        val px = IntArray(1000 * 600)
+        renderDoc(doc, emptyMap(), 1f).readPixels(px)
+        assertEquals(0xFFFF0000.toInt(), px[300 * 1000 + 300])
+        assertEquals(0xFFFF0000.toInt(), px[304 * 1000 + 300])
+        assertEquals(0xFFFFFFFF.toInt(), px[310 * 1000 + 300])
+        var shown: ImageDoc? = null
+        ImageComposeScene(900, 600, Density(1f)) {
+            TadtorTheme(LANG_TH) {
+                CanvasArea(doc, emptyMap(), setOf("l"), 1f, Offset.Zero, false, false, Modifier.fillMaxSize(), onSelect = {}, onView = { _, _ -> }, onPreview = { shown = it }, onCommit = {})
+            }
+        }.use { scene ->
+            var clock = 0L
+            fun frame() { clock += 16_000_000L; scene.render(clock) }
+            frame()
+            val (s, o) = previewPlace(900f, 600f, 1000, 600, 1f, Offset.Zero)
+            fun at(p: Offset) = o + p * s
+            // drag the right end down: the left end stays where it was
+            scene.sendPointerEvent(PointerEventType.Press, at(Offset(500f, 300f))); frame()
+            scene.sendPointerEvent(PointerEventType.Move, at(Offset(500f, 400f))); frame()
+            scene.sendPointerEvent(PointerEventType.Move, at(Offset(500f, 500f))); frame()
+            scene.sendPointerEvent(PointerEventType.Release, at(Offset(500f, 500f))); frame()
+            val moved = shown!!.layers.single()
+            val (a, b) = lineEnds(moved)
+            val ends = listOf(a, b)
+            assertTrue(ends.any { (it - Offset(100f, 300f)).getDistance() < 2f }, "one end stays: $ends")
+            assertTrue(ends.any { (it - Offset(500f, 500f)).getDistance() < 2f }, "the other follows: $ends")
+            assertEquals(10f, moved.strokeWidth, .01f, "and it keeps its width")
+        }
+    }
 }

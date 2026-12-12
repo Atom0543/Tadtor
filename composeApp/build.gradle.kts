@@ -60,8 +60,8 @@ android {
         targetSdk = 35
         // the bundled ffmpeg is built for 64-bit ARM only, so the AI runtime ships just that too
         ndk { abiFilters += "arm64-v8a" }
-        versionCode = 229
-        versionName = "0.2.29"
+        versionCode = 230
+        versionName = "0.2.30"
     }
     // ffmpeg is run as a program from the native library folder, so the libraries must be unpacked there on install
     packaging { jniLibs { useLegacyPackaging = true } }
@@ -93,7 +93,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Tadtor"
-            packageVersion = "0.2.29"
+            packageVersion = "0.2.30"
             modules("java.instrument", "jdk.unsupported", "jdk.httpserver")
             // ffmpeg rides along in the app folder, so nothing else needs installing (see bundleFfmpeg)
             appResourcesRootDir.set(ffmpegBundle)

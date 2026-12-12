@@ -35,6 +35,7 @@ import app.tadtor.audio.newId
 import app.tadtor.encodePng
 import app.tadtor.image.ImageDoc
 import app.tadtor.image.KIND_INK
+import app.tadtor.image.KIND_LINE
 import app.tadtor.image.KIND_PICTURE
 import app.tadtor.image.KIND_SHAPE
 import app.tadtor.image.KIND_TEXT
@@ -134,7 +135,7 @@ fun ungroup(o: Overlay, projectId: String, images: MutableMap<String, ImageBitma
     val words = OverlayArt()
     return g.layers.filter { g.shown(it) && (it.kind != KIND_PICTURE || images[it.src] != null) }.mapIndexed { i, l ->
         // an outline or a pen line reaches half its width past the box, a shadow as far as it is moved: the picture is made that much bigger
-        val pad = if (l.kind == KIND_INK || (l.kind == KIND_SHAPE && (l.stroke ushr 24) != 0L)) l.strokeWidth
+        val pad = if (l.kind == KIND_INK || l.kind == KIND_LINE || (l.kind == KIND_SHAPE && (l.stroke ushr 24) != 0L)) l.strokeWidth
         else if (l.kind == KIND_TEXT && (l.shadow ushr 24) != 0L) 2f * max(abs(l.shadowX), abs(l.shadowY))
         else 0f
         val ew = l.w + pad

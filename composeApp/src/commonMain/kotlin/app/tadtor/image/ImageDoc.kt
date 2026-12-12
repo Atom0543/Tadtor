@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.serialization.Serializable
 import kotlin.math.PI
 import app.tadtor.TextSpec
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -36,6 +37,7 @@ const val KIND_PICTURE = 0
 const val KIND_SHAPE = 1
 const val KIND_TEXT = 2
 const val KIND_INK = 3
+const val KIND_LINE = 4
 
 // Which shape a shape layer draws.
 const val SHAPE_RECT = 0
@@ -228,6 +230,30 @@ fun DrawScope.drawInkLayer(l: Layer) {
     }
 }
 
+/** The two ends of line [l] ([KIND_LINE]): its centre, half its length [Layer.w] either way along [Layer.rotation]. */
+fun lineEnds(l: Layer): Pair<Offset, Offset> {
+    val r = l.rotation * PI.toFloat() / 180f
+    val half = Offset(cos(r), sin(r)) * (l.w / 2f)
+    return Offset(l.x, l.y) - half to Offset(l.x, l.y) + half
+}
+
+/** Line [l] running from [a] to [b]; its box is as tall as the line is thick. */
+fun lineBetween(l: Layer, a: Offset, b: Offset): Layer {
+    val v = b - a
+    val c = (a + b) / 2f
+    return l.copy(x = c.x, y = c.y, w = v.getDistance(), h = l.strokeWidth, rotation = atan2(v.y, v.x) * 180f / PI.toFloat())
+}
+
+/** A straight line from [a] to [b], [width] px thick in [color], with round ends. */
+fun lineLayer(id: String, name: String, a: Offset, b: Offset, color: Long, width: Float): Layer =
+    lineBetween(Layer(id, name, "", 0f, 0f, 1f, width, kind = KIND_LINE, stroke = color, strokeWidth = width, lockRatio = false), a, b)
+
+fun DrawScope.drawLineLayer(l: Layer) {
+    if (!l.visible) return
+    val (a, b) = lineEnds(l)
+    drawLine(Color(l.stroke.toInt()), a, b, l.strokeWidth, StrokeCap.Round, alpha = l.opacity)
+}
+
 /** A pen layer for points [pts] (canvas pixels) drawn [width] px wide in [color]: its box is round the points. */
 fun inkLayer(id: String, name: String, pts: List<Offset>, color: Long, width: Float): Layer {
     val l = pts.minOf { it.x }
@@ -298,6 +324,7 @@ fun DrawScope.drawDoc(doc: ImageDoc, images: Map<String, ImageBitmap>, text: (Te
         if (!doc.shown(l)) continue
         if (l.kind == KIND_SHAPE) drawShapeLayer(l)
         else if (l.kind == KIND_INK) drawInkLayer(l)
+        else if (l.kind == KIND_LINE) drawLineLayer(l)
         else if (l.kind == KIND_TEXT) l.text?.let(text)?.let { drawTextLayer(l, it) }
         else images[l.src]?.let { drawLayer(l, it) }
     }

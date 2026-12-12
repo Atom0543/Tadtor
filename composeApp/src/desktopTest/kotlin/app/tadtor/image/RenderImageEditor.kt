@@ -99,6 +99,7 @@ class RenderImagePhone {
             listOf(
                 Layer("a", "ป้าย", "", 540f, 760f, 700f, 220f, kind = KIND_SHAPE, shape = SHAPE_BANNER, fill = 0xFFFFD45E, sheet = "s1"),
                 Layer("b", "หัวใจ", "", 540f, 400f, 360f, 360f, kind = KIND_SHAPE, shape = SHAPE_HEART, fill = 0xFFFF7A8A, sheet = "s1"),
+                lineLayer("e", "เส้น", androidx.compose.ui.geometry.Offset(760f, 140f), androidx.compose.ui.geometry.Offset(980f, 300f), 0xFFFF3B30, 18f).copy(sheet = "s1"),
                 inkLayer("c", "เส้นปากกา", listOf(androidx.compose.ui.geometry.Offset(120f, 180f), androidx.compose.ui.geometry.Offset(200f, 120f), androidx.compose.ui.geometry.Offset(300f, 190f), androidx.compose.ui.geometry.Offset(380f, 110f)), 0xFF0A84FF, 14f).copy(sheet = "s2"),
                 Layer("d", "ลดราคา", "", 540f, 760f, 520f, 150f, kind = KIND_TEXT, text = app.tadtor.TextSpec("ลดราคา", size = 120f, bold = true, color = 0xFF111111), shadow = 0x66000000, shadowX = 8f, shadowY = 8f, sheet = "s2"),
             ),

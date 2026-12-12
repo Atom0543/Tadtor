@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -85,5 +86,28 @@ class RenderImageEditor {
         assertEquals(0, px[0] ushr 24, "right half has no layer, so it must stay transparent")
         out.readPixels(px, startX = 50, startY = 50, width = 1, height = 1)
         assertEquals(255, px[0] ushr 24)
+    }
+}
+
+/** The whole editor at phone width: the top bar's buttons and the three tabs must fit. */
+class RenderImagePhone {
+    @Test
+    fun phone() {
+        val meta = app.tadtor.Store.createProject(TYPE_IMAGE, "ปกคลิป YouTube ตอนที่ 12")
+        val doc = ImageDoc(
+            1080, 1080, 0xFFFFFFFF,
+            listOf(
+                Layer("a", "ป้าย", "", 540f, 760f, 700f, 220f, kind = KIND_SHAPE, shape = SHAPE_BANNER, fill = 0xFFFFD45E),
+                Layer("b", "หัวใจ", "", 540f, 400f, 360f, 360f, kind = KIND_SHAPE, shape = SHAPE_HEART, fill = 0xFFFF7A8A),
+            ),
+        )
+        app.tadtor.Store.writeProjectFile(meta, "image.json", app.tadtor.json.encodeToString(ImageDoc.serializer(), doc))
+        try {
+            renderScreen("image-phone") {
+                androidx.compose.foundation.layout.Box(Modifier.size(390.dp, 820.dp)) { ImageEditor(meta, {}, {}) }
+            }
+        } finally {
+            app.tadtor.Store.deleteProject(meta.id)
+        }
     }
 }

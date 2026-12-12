@@ -7,6 +7,8 @@ import app.tadtor.audio.removeVolKey
 import app.tadtor.audio.setVolumeAt
 import app.tadtor.audio.volumeAt
 import app.tadtor.image.ImageDoc
+import app.tadtor.image.KIND_SHAPE
+import app.tadtor.image.SHAPE_STAR
 import app.tadtor.image.Layer
 import app.tadtor.video.CLIP_IMAGE
 import app.tadtor.video.CLIP_VIDEO
@@ -158,6 +160,15 @@ class MediaTest {
         val parts = ungroup(Overlay("g", "flat", "g", 0.0, 1.0, listOf(Key(0.0, 500f, 500f, 400f, 200f, 90f)), group = g), meta.id, mutableMapOf<String, ImageBitmap>("pic" to samplePicture(100, 100).toImageBitmap()!!))
         val k = parts.single().keys.single()
         assertEquals(500f, k.x, 1e-2f); assertEquals(400f, k.y, 1e-2f); assertEquals(200f, k.w, 1e-2f); assertEquals(100f, k.rotation, 1e-2f)
+        // a shape in the group comes out as its own drawn piece, not dropped for having no picture
+        val withShape = g.copy(layers = g.layers + Layer("s", "ดาว", "", 150f, 50f, 40f, 40f, kind = KIND_SHAPE, shape = SHAPE_STAR, fill = 0xFFFF0000))
+        val pics = mutableMapOf<String, ImageBitmap>("pic" to samplePicture(100, 100).toImageBitmap()!!)
+        val two = ungroup(Overlay("g2", "flat", "g", 0.0, 1.0, listOf(Key(0.0, 500f, 500f, 400f, 200f)), group = withShape), meta.id, pics)
+        assertEquals(2, two.size)
+        val star = pics.getValue(two[1].src)
+        val px = IntArray(1)
+        star.readPixels(px, startX = 20, startY = 20, width = 1, height = 1)
+        assertEquals(0xFFFF0000.toInt(), px[0], "the star is drawn in its piece")
         Store.deleteProject(meta.id)
     }
 }

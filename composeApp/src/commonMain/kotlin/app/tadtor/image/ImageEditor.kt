@@ -427,7 +427,8 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
         val from = d.layers.filter { it.id in selected }
         if (from.isEmpty()) return
         val stamp = nowMillis().toString(36)
-        val gids = from.map { it.gid }.filter { it.isNotEmpty() }.distinct().associateWith { "$stamp-$it" }
+        // a group copied whole stays a group (a new one); a piece copied out of a group is on its own
+        val gids = from.map { it.gid }.filter { g -> g.isNotEmpty() && d.layers.all { it.gid != g || it.id in selected } }.distinct().associateWith { "$stamp-$it" }
         val copies = from.mapIndexed { i, l -> l.copy(id = "$stamp-c$i", x = l.x + 24f, y = l.y + 24f, gid = gids[l.gid] ?: "") }
         val top = d.layers.indexOfLast { it.id in selected }
         commit(d.copy(layers = d.layers.take(top + 1) + copies + d.layers.drop(top + 1)))
@@ -463,10 +464,19 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                     else false
                 },
         ) {
+            /** Hides or shows the side bars (a phone: the panels under the canvas). */
+            @Composable
+            fun hideAll() {
+                val open = showLeft || showRight
+                ToolButton(
+                    if (open) Icons.Outlined.Fullscreen else Icons.Outlined.FullscreenExit,
+                    if (open) tr("ซ่อนแถบทั้งหมด", "Hide every bar") else tr("แสดงแถบทั้งหมด", "Show every bar"),
+                    { showLeft = !open; showRight = !open },
+                )
+            }
             BackBar(meta.name, onBack, dot = typeColor(meta.type), onTitle = onTitle) {
-                if (small) {
-                    ToolButton(Icons.Outlined.LibraryAddCheck, tr("เลือกหลายชิ้น", "Select several"), { multi = !multi }, selected = multi)
-                } else {
+                // a phone keeps the title room: its view buttons sit by the zoom on the canvas
+                if (!small) {
                     ToolButton(
                         Icons.Outlined.Layers, if (showLeft) tr("ซ่อนแถบเลเยอร์", "Hide the layers bar") else tr("แสดงแถบเลเยอร์", "Show the layers bar"),
                         { showLeft = !showLeft }, selected = showLeft,
@@ -475,14 +485,9 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                         Icons.Outlined.Tune, if (showRight) tr("ซ่อนแถบปรับแต่ง", "Hide the settings bar") else tr("แสดงแถบปรับแต่ง", "Show the settings bar"),
                         { showRight = !showRight }, selected = showRight,
                     )
+                    hideAll()
+                    Gap(12)
                 }
-                val open = showLeft || showRight
-                ToolButton(
-                    if (open) Icons.Outlined.Fullscreen else Icons.Outlined.FullscreenExit,
-                    if (open) tr("ซ่อนแถบทั้งหมด", "Hide every bar") else tr("แสดงแถบทั้งหมด", "Show every bar"),
-                    { showLeft = !open; showRight = !open },
-                )
-                Gap(12)
                 ToolButton(Icons.AutoMirrored.Outlined.Undo, tr("ย้อนกลับ (Ctrl+Z)", "Undo (Ctrl+Z)"), ::undo, enabled = history.canUndo)
                 ToolButton(Icons.AutoMirrored.Outlined.Redo, tr("ทำซ้ำ (Ctrl+Y)", "Redo (Ctrl+Y)"), ::redo, enabled = history.canRedo)
                 Gap(12)
@@ -508,6 +513,12 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 onView = { z, p -> zoom = z; pan = p },
                 onPreview = { history.preview(it) },
                 onCommit = { history.commitPreview(); save(history.current) },
+                tools = {
+                    if (small) {
+                        ToolButton(Icons.Outlined.LibraryAddCheck, tr("เลือกหลายชิ้น", "Select several"), { multi = !multi }, selected = multi)
+                        hideAll()
+                    }
+                },
             )
             @Composable
             fun properties(modifier: Modifier) = PropertiesPanel(
@@ -766,7 +777,7 @@ private fun hit(l: Layer, p: Offset): Boolean {
  * view while [panning] (Space held), with the middle button, or with a finger on empty canvas.
  * A click picks a layer and the rest of its group; Ctrl, Shift or [multi] add to the selection instead, and a mouse
  * drag on empty canvas draws a box that picks what it touches. The selection moves, sizes and turns as one.
- * Clicking a member of the picked group again picks that member alone.
+ * Clicking a member of the picked group again picks that member alone. [tools] are more buttons beside the zoom.
  */
 @Composable
 internal fun CanvasArea(
@@ -782,6 +793,7 @@ internal fun CanvasArea(
     onView: (zoom: Float, pan: Offset) -> Unit,
     onPreview: (ImageDoc) -> Unit,
     onCommit: () -> Unit,
+    tools: @Composable () -> Unit = {},
 ) {
     val docNow by rememberUpdatedState(doc)
     val selNow by rememberUpdatedState(selected)
@@ -1036,6 +1048,7 @@ internal fun CanvasArea(
                 style = MaterialTheme.typography.labelMedium, color = Palette.textDim,
             )
             ToolButton(Icons.Outlined.ZoomIn, tr("ขยาย (Ctrl+=)", "Zoom in (Ctrl+=)"), { zoomBy(1.25f) }, zoom < ZOOM_MAX)
+            tools()
         }
     }
 }

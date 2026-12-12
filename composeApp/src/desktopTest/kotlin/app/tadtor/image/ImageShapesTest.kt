@@ -146,4 +146,62 @@ class ImageShapesTest {
             assertEquals(setOf("a"), selected)
         }
     }
+
+    @Test
+    fun penLinesAndTextWithShadowExport() {
+        val words = app.tadtor.OverlayArt()
+        val spec = app.tadtor.TextSpec("Hello", size = 40f, color = 0xFF000000)
+        val img = words.text(spec)!!
+        val doc = ImageDoc(
+            300, 200, 0,
+            listOf(
+                inkLayer("i", "i", listOf(Offset(20f, 20f), Offset(120f, 20f)), 0xFF0000FF, 6f),
+                Layer("t", "t", "", 150f, 120f, img.width.toFloat(), img.height.toFloat(), kind = KIND_TEXT, text = spec, shadow = 0xFFFF0000, shadowX = 4f, shadowY = 4f),
+            ),
+        )
+        val out = renderDoc(doc, emptyMap(), 1f) { words.text(it) }
+        val px = IntArray(300 * 200)
+        out.readPixels(px)
+        assertEquals(0xFF0000FF.toInt(), px[20 * 300 + 70], "the pen line runs through its points")
+        assertEquals(0, px[40 * 300 + 70] ushr 24, "and nowhere else")
+        assertTrue(px.count { it == 0xFF000000.toInt() } > 20, "the words are drawn")
+        assertTrue(px.count { it == 0xFFFF0000.toInt() } > 20, "and their red shadow")
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun toolsDrawInsteadOfPicking() {
+        val doc = ImageDoc(1000, 600, 0xFFFFFFFF)
+        var pen by mutableStateOf(Pen(tool = TOOL_PEN))
+        val made = mutableListOf<Pair<Int, List<Offset>>>()
+        ImageComposeScene(900, 600, Density(1f)) {
+            TadtorTheme(LANG_TH) {
+                CanvasArea(
+                    doc, emptyMap(), emptySet(), 1f, Offset.Zero, false, false, Modifier.fillMaxSize(),
+                    onSelect = {}, onView = { _, _ -> }, onPreview = {}, onCommit = {}, pen = pen, onMake = { t, p -> made += t to p },
+                )
+            }
+        }.use { scene ->
+            var clock = 0L
+            fun frame() { clock += 16_000_000L; scene.render(clock) }
+            frame()
+            fun drag(at: List<Offset>) {
+                scene.sendPointerEvent(PointerEventType.Press, at.first()); frame()
+                for (p in at.drop(1)) { scene.sendPointerEvent(PointerEventType.Move, p); frame() }
+                scene.sendPointerEvent(PointerEventType.Release, at.last()); frame()
+            }
+            drag(listOf(Offset(200f, 200f), Offset(240f, 220f), Offset(280f, 260f), Offset(320f, 240f)))
+            assertEquals(TOOL_PEN, made.last().first)
+            assertEquals(4, made.last().second.size, "the pen keeps every point")
+            pen = Pen(tool = TOOL_LINE); frame()
+            drag(listOf(Offset(200f, 300f), Offset(300f, 310f), Offset(400f, 300f)))
+            assertEquals(TOOL_LINE, made.last().first)
+            assertEquals(2, made.last().second.size, "a line is its two ends")
+            val (s, o) = previewPlace(900f, 600f, 1000, 600, 1f, Offset.Zero)
+            assertTrue((made.last().second[1] - (Offset(400f, 300f) - o) / s).getDistance() < .5f)
+            pen = Pen(tool = TOOL_TEXT); frame()
+            drag(listOf(Offset(450f, 300f)))
+            assertEquals(TOOL_TEXT, made.last().first)
+        }
+    }
 }

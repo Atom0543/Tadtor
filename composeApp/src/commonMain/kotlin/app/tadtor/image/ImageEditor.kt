@@ -102,6 +102,22 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import app.tadtor.ColorRow
+import app.tadtor.Fonts
+import app.tadtor.OverlayArt
+import app.tadtor.TextSpec
+import app.tadtor.fontPickExts
+import app.tadtor.video.TextSection
+import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.HighlightAlt
+import androidx.compose.material.icons.outlined.HorizontalRule
+import androidx.compose.material.icons.outlined.Title
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import app.tadtor.video.ZOOM_MAX
 import app.tadtor.video.ZOOM_MIN
 import app.tadtor.video.previewPlace
@@ -315,6 +331,14 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
     var zoom by remember { mutableStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     LaunchedEffect(doc.width, doc.height) { zoom = 1f; pan = Offset.Zero }
+    // the tool on the left rail, with the pen's colour and width and the shape a drag draws
+    var pen by remember { mutableStateOf(Pen(width = max(2f, min(initial.width, initial.height) / 135f))) }
+    // the words of text layers, drawn for the canvas
+    val art = remember { OverlayArt() }
+    val textName = tr("ข้อความ", "Text")
+    val inkName = tr("เส้นปากกา", "Pen line")
+    val lineName = tr("เส้น", "Line")
+    val shapeNames = shapeChoices.map { (s, c) -> shapeName(s, c) }
     var cropping by remember { mutableStateOf<String?>(null) }
     var importError by remember { mutableStateOf("") }
     var exportOpen by remember { mutableStateOf(false) }
@@ -326,6 +350,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
     var saveJob by remember { mutableStateOf<Job?>(null) }
     val focus = remember { FocusRequester() }
     val addTitle = tr("เพิ่มรูป", "Add pictures")
+    val notPicture = tr("เปิดไฟล์นี้เป็นรูปไม่ได้: ", "Could not open as a picture: ")
     var cutJob by remember { mutableStateOf<Job?>(null) }
     var cutText by remember { mutableStateOf("") }
     var cutProgress by remember { mutableStateOf(-1f) }
@@ -349,7 +374,8 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
         saveJob = scope.launch(Dispatchers.Default) {
             Store.writeProjectFile(meta, DOC_FILE, json.encodeToString(d))
             val s = 480f / max(d.width, d.height)
-            Store.saveThumbnail(meta.id, encodePng(renderDoc(d, images.toMap(), min(s, 1f))))
+            val words = OverlayArt()
+            Store.saveThumbnail(meta.id, encodePng(renderDoc(d, images.toMap(), min(s, 1f)) { words.text(it) }))
         }
     }
     fun commit(d: ImageDoc) { history.commit(d); save(history.current) }
@@ -398,7 +424,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 d = d.copy(layers = d.layers + added)
                 last = added.id
             }
-            importError = failed.joinToString(", ")
+            importError = if (failed.isEmpty()) "" else notPicture + failed.joinToString(", ")
             if (d !== history.current) { commit(d); selected = setOf(last) }
         }
     }
@@ -413,6 +439,67 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
         )
         commit(d.copy(layers = d.layers + l))
         selected = setOf(l.id)
+    }
+
+    /** What a drag with the rail's [tool] made, [pts] in canvas pixels: a pen line, a straight line, a shape or a text. */
+    fun make(tool: Int, pts: List<Offset>) {
+        val d = history.current
+        val id = nowMillis().toString(36) + d.layers.size
+        val a = pts.first()
+        val b = pts.last()
+        val l = if (tool == TOOL_PEN) {
+            inkLayer(id, inkName, pts, pen.color, pen.width)
+        } else if (tool == TOOL_LINE) {
+            // a click alone gives a line a third of the canvas long
+            val end = if ((b - a).getDistance() < 4f) a + Offset(min(d.width, d.height) * .3f, 0f) else b
+            val v = end - a
+            val mid = (a + end) / 2f
+            Layer(
+                id, lineName, "", mid.x, mid.y, max(v.getDistance(), pen.width), pen.width, rotation = atan2(v.y, v.x) * 180f / PI.toFloat(),
+                kind = KIND_SHAPE, shape = SHAPE_LINE, fill = pen.color, lockRatio = false,
+            )
+        } else if (tool == TOOL_SHAPE) {
+            val i = shapeChoices.indexOf(pen.shape to pen.corner).coerceAtLeast(0)
+            // a click alone gives the shape its usual size there
+            val (w, h) = if (abs(b.x - a.x) < 4f && abs(b.y - a.y) < 4f) shapeBox(pen.shape, min(d.width, d.height) * .3f) else abs(b.x - a.x) to abs(b.y - a.y)
+            val c = if (abs(b.x - a.x) < 4f && abs(b.y - a.y) < 4f) a else (a + b) / 2f
+            Layer(id, shapeNames[i], "", c.x, c.y, w, h, kind = KIND_SHAPE, shape = pen.shape, corner = pen.corner, lockRatio = pen.shape != SHAPE_LINE)
+        } else {
+            // dark words on a light or clear canvas, light ones on a dark one
+            val bg = d.background
+            val light = bg == 0L || ((bg shr 16 and 0xFF) * 299 + (bg shr 8 and 0xFF) * 587 + (bg and 0xFF) * 114) / 1000 > 140
+            val spec = TextSpec(textName, size = max(16f, min(d.width, d.height) * .08f), color = if (light) 0xFF111111 else 0xFFFFFFFF)
+            val img = art.text(spec)
+            Layer(
+                id, textName, "", a.x, a.y, img?.width?.toFloat() ?: spec.size * 4f, img?.height?.toFloat() ?: spec.size * 1.4f,
+                kind = KIND_TEXT, text = spec,
+            )
+        }
+        commit(d.copy(layers = d.layers + l))
+        // the pen keeps drawing; anything else is picked, ready to set up
+        if (tool != TOOL_PEN) {
+            selected = setOf(l.id)
+            pen = pen.copy(tool = TOOL_SELECT)
+        }
+    }
+
+    /** Text layer [l] with words and look [s], its box grown or shrunk as much as the drawn words. */
+    fun restyled(l: Layer, s: TextSpec): Layer {
+        val old = l.text?.let { art.text(it) }
+        val new = art.text(s)
+        val name = s.text.lines().first().take(30).ifBlank { textName }
+        if (old == null || new == null) return l.copy(text = s, name = name)
+        return l.copy(text = s, name = name, w = l.w * new.width / old.width, h = l.h * new.height / old.height)
+    }
+
+    val fontTitle = tr("เลือกไฟล์ฟอนต์", "Choose a font file")
+    val noFont = tr("เปิดไฟล์นี้เป็นฟอนต์ไม่ได้", "Could not open that font")
+    fun addFont(apply: (String) -> Unit) {
+        scope.launch {
+            val path = pickFiles(fontTitle, fontPickExts, multiple = false).firstOrNull() ?: return@launch
+            val name = withContext(Dispatchers.IO) { runCatching { Fonts.add(path) }.getOrNull() }
+            if (name == null) importError = noFont else apply(name)
+        }
     }
 
     fun deleteSelected() {
@@ -454,6 +541,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                     val down = e.type == KeyEventType.KeyDown
                     val a = settings.actionOf(e)
                     if (e.key == Key.Spacebar) { spaceHeld = down; true }
+                    else if (down && e.key == Key.Escape && pen.tool != TOOL_SELECT) { pen = pen.copy(tool = TOOL_SELECT); true }
                     else if (a == SC_UNDO) { undo(); true }
                     else if (a == SC_REDO || a == SC_REDO2) { redo(); true }
                     else if (a == SC_DELETE && selected.isNotEmpty()) { deleteSelected(); true }
@@ -494,7 +582,7 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 Button(onClick = { exportOpen = true }) { Text(tr("ส่งออก", "Export")) }
                 Gap(8)
             }
-            if (importError.isNotEmpty()) ErrorStrip(tr("เปิดไฟล์นี้เป็นรูปไม่ได้: ", "Could not open as a picture: ") + importError) { importError = "" }
+            if (importError.isNotEmpty()) ErrorStrip(importError) { importError = "" }
             @Composable
             fun layers(modifier: Modifier) = LayersPanel(
                 doc, images, selected,
@@ -506,20 +594,27 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
             @Composable
             fun shapes(modifier: Modifier) = ShapesPanel(::addShape, modifier)
             @Composable
-            fun canvas(modifier: Modifier) = CanvasArea(
-                doc, images, selected, zoom, pan, spaceHeld, multi,
-                modifier = modifier,
-                onSelect = { selected = it; focus.requestFocus() },
-                onView = { z, p -> zoom = z; pan = p },
-                onPreview = { history.preview(it) },
-                onCommit = { history.commitPreview(); save(history.current) },
-                tools = {
-                    if (small) {
-                        ToolButton(Icons.Outlined.LibraryAddCheck, tr("เลือกหลายชิ้น", "Select several"), { multi = !multi }, selected = multi)
-                        hideAll()
-                    }
-                },
-            )
+            fun canvas(modifier: Modifier) = Box(modifier) {
+                CanvasArea(
+                    doc, images, selected, zoom, pan, spaceHeld, multi,
+                    modifier = Modifier.fillMaxSize().pointerHoverIcon(if (pen.tool == TOOL_SELECT) PointerIcon.Default else PointerIcon.Crosshair),
+                    onSelect = { selected = it; focus.requestFocus() },
+                    onView = { z, p -> zoom = z; pan = p },
+                    onPreview = { history.preview(it) },
+                    onCommit = { history.commitPreview(); save(history.current) },
+                    pen = pen,
+                    onMake = ::make,
+                    text = { art.text(it) },
+                    tools = {
+                        if (small) {
+                            ToolButton(Icons.Outlined.LibraryAddCheck, tr("เลือกหลายชิ้น", "Select several"), { multi = !multi }, selected = multi)
+                            hideAll()
+                        }
+                    },
+                )
+                ToolRail(pen, { pen = it; focus.requestFocus() }, Modifier.align(Alignment.CenterStart).padding(8.dp))
+                if (pen.tool == TOOL_PEN || pen.tool == TOOL_LINE) PenStrip(pen, { pen = it }, Modifier.align(Alignment.TopCenter).padding(8.dp))
+            }
             @Composable
             fun properties(modifier: Modifier) = PropertiesPanel(
                 doc, picked,
@@ -539,6 +634,9 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 onUngroup = ::ungroupSelected,
                 onCrop = { cropping = it },
                 onCutout = ::cutout,
+                art = art,
+                restyle = ::restyled,
+                onAddFont = ::addFont,
                 modifier = modifier,
             )
             if (small) {
@@ -587,7 +685,8 @@ private fun Editor(meta: ProjectMeta, initial: ImageDoc, onBack: () -> Unit, onT
                 export.progress = 0f
                 try {
                     withContext(Dispatchers.Default) {
-                        val bmp = renderDoc(d, images.toMap(), 1f)
+                        val words = OverlayArt()
+                        val bmp = renderDoc(d, images.toMap(), 1f) { words.text(it) }
                         Store.writeBytes(kotlinx.io.files.Path(out), if (format == 0) encodePng(bmp) else encodeJpeg(bmp, 92))
                     }
                     export.done = out
@@ -714,13 +813,7 @@ internal fun LayersPanel(doc: ImageDoc, images: Map<String, ImageBitmap>, select
                     Box(Modifier.width(3.dp).height(30.dp).clip(RoundedCornerShape(2.dp)).background(if (l.gid.isNotEmpty()) Palette.image else Color.Transparent))
                     Gap(5)
                     Box(Modifier.size(36.dp).clip(RoundedCornerShape(5.dp)).background(Palette.ground), contentAlignment = Alignment.Center) {
-                        if (l.kind == KIND_SHAPE) {
-                            val clear = (l.fill ushr 24) == 0L
-                            ShapeThumb(
-                                l.shape, l.corner, l.fill, if (clear) 0xFFB0B3BA else l.stroke, if (clear) 3f else 0f,
-                                l.w / l.h, Modifier.size(26.dp),
-                            )
-                        } else images[l.src]?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                        LayerThumb(l, images)
                     }
                     Gap(10)
                     Text(
@@ -778,6 +871,8 @@ private fun hit(l: Layer, p: Offset): Boolean {
  * A click picks a layer and the rest of its group; Ctrl, Shift or [multi] add to the selection instead, and a mouse
  * drag on empty canvas draws a box that picks what it touches. The selection moves, sizes and turns as one.
  * Clicking a member of the picked group again picks that member alone. [tools] are more buttons beside the zoom.
+ * With a [pen] tool other than [TOOL_SELECT] a drag draws instead (a pen line, a straight line, a shape, or a click
+ * places a text) and [onMake] gets its points in canvas pixels. [text] draws the words of text layers.
  */
 @Composable
 internal fun CanvasArea(
@@ -793,6 +888,9 @@ internal fun CanvasArea(
     onView: (zoom: Float, pan: Offset) -> Unit,
     onPreview: (ImageDoc) -> Unit,
     onCommit: () -> Unit,
+    pen: Pen = Pen(),
+    onMake: (tool: Int, pts: List<Offset>) -> Unit = { _, _ -> },
+    text: (TextSpec) -> ImageBitmap? = { null },
     tools: @Composable () -> Unit = {},
 ) {
     val docNow by rememberUpdatedState(doc)
@@ -801,6 +899,9 @@ internal fun CanvasArea(
     val panNow by rememberUpdatedState(pan)
     val panningNow by rememberUpdatedState(panning)
     val multiNow by rememberUpdatedState(multi)
+    val penNow by rememberUpdatedState(pen)
+    // what is being drawn with a tool, in canvas pixels
+    var draft by remember { mutableStateOf(emptyList<Offset>()) }
     var guideX by remember { mutableStateOf(false) }
     var guideY by remember { mutableStateOf(false) }
     // the box being dragged out, in canvas pixels
@@ -859,6 +960,45 @@ internal fun CanvasArea(
                     val down = awaitFirstDown()
                     val first = currentEvent
                     if (panningNow || first.buttons.isTertiaryPressed) { moveView(); return@awaitEachGesture }
+                    if (penNow.tool != TOOL_SELECT) {
+                        // drawing: a pen follows the pointer; a line, a shape or a text needs where it starts and ends
+                        val (s0, o0) = previewPlace(w, h, cw, ch, zoomNow, panNow)
+                        val tool = penNow.tool
+                        val start = (down.position - o0) / s0
+                        val pts = mutableListOf(start)
+                        var moved = false
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            // a second finger before anything is drawn: the two zoom the view instead
+                            if (!moved && ev.changes.count { it.pressed } >= 2) { draft = emptyList(); moveView(); return@awaitEachGesture }
+                            val chg = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!chg.pressed) break
+                            chg.consume()
+                            var p = (chg.position - o0) / s0
+                            if (!moved && (p - start).getDistance() * s0 < 2f) continue
+                            moved = true
+                            if (tool == TOOL_PEN) {
+                                if ((p - pts.last()).getDistance() * s0 >= 1.5f) pts += p
+                            } else {
+                                // Shift: a line keeps to steps of 45°, a shape stays as wide as tall
+                                if (ev.keyboardModifiers.shiftHeld) {
+                                    val v = p - start
+                                    if (tool == TOOL_LINE) {
+                                        val a = (atan2(v.y, v.x) / (PI.toFloat() / 4f)).roundToInt() * (PI.toFloat() / 4f)
+                                        p = start + Offset(cos(a), sin(a)) * v.getDistance()
+                                    } else {
+                                        val side = max(abs(v.x), abs(v.y))
+                                        p = start + Offset(if (v.x < 0) -side else side, if (v.y < 0) -side else side)
+                                    }
+                                }
+                                if (pts.size == 1) pts += p else pts[1] = p
+                            }
+                            draft = pts.toList()
+                        }
+                        draft = emptyList()
+                        onMake(tool, if (tool == TOOL_PEN && pts.size == 1) listOf(start, start + Offset(.5f, .5f)) else if (tool == TOOL_PEN || tool == TOOL_TEXT) pts else listOf(start, pts.last()))
+                        return@awaitEachGesture
+                    }
                     val (scale, origin) = previewPlace(w, h, cw, ch, zoomNow, panNow)
                     val touch = down.type == PointerType.Touch
                     val grab = (if (touch) 16 else 10).dp.toPx() / scale
@@ -1003,7 +1143,10 @@ internal fun CanvasArea(
                         }
                     }
                 }
-                withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) { drawDoc(doc, images) }
+                withTransform({ translate(origin.x, origin.y); scale(scale, scale, Offset.Zero) }) {
+                    drawDoc(doc, images, text)
+                    sketch(draft, pen)
+                }
             }
             val guide = Palette.image
             if (guideX) drawLine(guide, Offset(origin.x + docSize.width / 2f, origin.y), Offset(origin.x + docSize.width / 2f, origin.y + docSize.height), 1.dp.toPx())
@@ -1074,6 +1217,9 @@ internal fun PropertiesPanel(
     onUngroup: () -> Unit,
     onCrop: (String) -> Unit,
     onCutout: (String) -> Unit,
+    art: OverlayArt = OverlayArt(),
+    restyle: (Layer, TextSpec) -> Layer = { l, s -> l.copy(text = s) },
+    onAddFont: ((String) -> Unit) -> Unit = {},
     modifier: Modifier = Modifier.width(280.dp),
 ) {
     Column(modifier.fillMaxHeight().background(Palette.panel).verticalScroll(rememberScrollState())) {
@@ -1143,6 +1289,41 @@ internal fun PropertiesPanel(
         val id = layer.id
         val shape = layer.kind == KIND_SHAPE
         Text(layer.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp))
+        val spec = layer.text
+        if (layer.kind == KIND_TEXT && spec != null) {
+            TextSection(
+                spec, art,
+                onPreview = { s -> onPreview(id) { restyle(it, s) } },
+                onChange = { s -> onChange(id) { restyle(it, s) } },
+                onAddFont = { onAddFont { name -> onChange(id) { l -> restyle(l, (l.text ?: spec).copy(font = name)) } } },
+            )
+            PanelSection(tr("เงา", "Shadow")) {
+                // a first colour gives the shadow a distance that shows
+                ColorRow(layer.shadow, { c ->
+                    onChange(id) {
+                        val far = it.shadowX == 0f && it.shadowY == 0f && (c ushr 24) != 0L
+                        val d = max(2f, spec.size * .06f)
+                        it.copy(shadow = c, shadowX = if (far) d else it.shadowX, shadowY = if (far) d else it.shadowY)
+                    }
+                }, tr("ไม่มี", "None"))
+                if ((layer.shadow ushr 24) != 0L) {
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        NumberField(tr("ขวา", "X"), layer.shadowX, { v -> onPreview(id) { it.copy(shadowX = v) } }, { v -> onChange(id) { it.copy(shadowX = v) } }, Modifier.weight(1f), suffix = "px", min = -500f, max = 500f)
+                        Gap(8)
+                        NumberField(tr("ลง", "Y"), layer.shadowY, { v -> onPreview(id) { it.copy(shadowY = v) } }, { v -> onChange(id) { it.copy(shadowY = v) } }, Modifier.weight(1f), suffix = "px", min = -500f, max = 500f)
+                    }
+                }
+            }
+            PanelDivider()
+        }
+        if (layer.kind == KIND_INK) {
+            PanelSection(tr("สีเส้น", "Colour")) { ColorRow(layer.stroke, { c -> onChange(id) { it.copy(stroke = c) } }) }
+            PanelSection(tr("ความหนา", "Width")) {
+                NumberField(tr("หนา", "Width"), layer.strokeWidth, { v -> onPreview(id) { it.copy(strokeWidth = v) } }, { v -> onChange(id) { it.copy(strokeWidth = v) } }, Modifier.fillMaxWidth(), suffix = "px", min = 1f, max = 200f)
+            }
+            PanelDivider()
+        }
         PanelSection(tr("ตำแหน่ง", "Position")) {
             Row {
                 NumberField("X", layer.x, { v -> onPreview(id) { it.copy(x = v) } }, { v -> onChange(id) { it.copy(x = v) } }, Modifier.weight(1f))
@@ -1220,15 +1401,17 @@ internal fun PropertiesPanel(
             }
         }
         PanelDivider()
-        PanelSection(if (shape) tr("รูปทรง", "Shape") else tr("รูป", "Picture")) {
+        val picture = layer.kind == KIND_PICTURE
+        val kindName = if (picture) tr("รูป", "Picture") else if (shape) tr("รูปทรง", "Shape") else if (layer.kind == KIND_TEXT) tr("ข้อความ", "Text") else tr("เส้นปากกา", "Pen line")
+        PanelSection(kindName) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (!shape) {
+                if (picture) {
                     ActionRow(Icons.Outlined.Crop, tr("ครอปรูป", "Crop")) { onCrop(id) }
                     ActionRow(Icons.Outlined.AutoFixHigh, tr("ลบพื้นหลัง", "Remove background")) { onCutout(id) }
                 }
                 if (layer.gid.isNotEmpty()) ActionRow(Icons.Outlined.LayersClear, tr("เลิกกลุ่ม (Ctrl+Shift+G)", "Ungroup (Ctrl+Shift+G)")) { onUngroup() }
                 ActionRow(Icons.Outlined.ContentCopy, tr("ทำสำเนา", "Duplicate")) { onDuplicate() }
-                ActionRow(Icons.Outlined.Delete, if (shape) tr("ลบรูปทรงนี้", "Delete") else tr("ลบรูปนี้", "Delete"), Palette.danger) { onDelete() }
+                ActionRow(Icons.Outlined.Delete, tr("ลบ", "Delete") + " " + kindName, Palette.danger) { onDelete() }
             }
         }
     }
@@ -1261,4 +1444,105 @@ private fun PanelTab(label: String, on: Boolean, modifier: Modifier, onClick: ()
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) Palette.accent else Palette.textDim) }
+}
+
+// The tools on the canvas's left rail.
+internal const val TOOL_SELECT = 0
+internal const val TOOL_PEN = 1
+internal const val TOOL_SHAPE = 2
+internal const val TOOL_LINE = 3
+internal const val TOOL_TEXT = 4
+
+/** The rail's [tool], the [shape] (with its [corner]) a shape drag draws, and the [color] and [width] of pen and line. */
+internal data class Pen(val tool: Int = TOOL_SELECT, val shape: Int = SHAPE_RECT, val corner: Float = 0f, val color: Long = 0xFF111111, val width: Float = 8f)
+
+/** What a tool drag will make, drawn while dragging: [pts] in canvas pixels. */
+private fun DrawScope.sketch(pts: List<Offset>, pen: Pen) {
+    if (pts.isEmpty()) return
+    val color = Color(pen.color.toInt())
+    if (pen.tool == TOOL_PEN) {
+        val path = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) } }
+        drawPath(path, color, style = Stroke(pen.width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    } else if (pts.size == 2 && pen.tool == TOOL_LINE) {
+        drawLine(color, pts[0], pts[1], pen.width, StrokeCap.Round)
+    } else if (pts.size == 2 && pen.tool == TOOL_SHAPE) {
+        val l = min(pts[0].x, pts[1].x)
+        val t = min(pts[0].y, pts[1].y)
+        withTransform({ translate(l, t) }) {
+            drawShape(pen.shape, Size(abs(pts[1].x - pts[0].x), abs(pts[1].y - pts[0].y)), pen.corner, 0xFF7DB7FF, 0L, 0f, .8f)
+        }
+    }
+}
+
+/** The tools down the canvas's left side: pick, pen, shapes (a menu of them), straight line, text. */
+@Composable
+private fun ToolRail(pen: Pen, onPen: (Pen) -> Unit, modifier: Modifier) {
+    var shapesOpen by remember { mutableStateOf(false) }
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel.copy(alpha = .95f)).border(1.dp, Palette.line, RoundedCornerShape(12.dp)).padding(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ToolButton(Icons.Outlined.HighlightAlt, tr("เลือกและย้าย (Esc)", "Pick and move (Esc)"), { onPen(pen.copy(tool = TOOL_SELECT)) }, selected = pen.tool == TOOL_SELECT)
+        ToolButton(Icons.Outlined.Draw, tr("ปากกา", "Pen"), { onPen(pen.copy(tool = TOOL_PEN)) }, selected = pen.tool == TOOL_PEN)
+        Box {
+            ToolButton(Icons.Outlined.Category, tr("รูปทรง", "Shapes"), { shapesOpen = true }, selected = pen.tool == TOOL_SHAPE)
+            DropdownMenu(shapesOpen, { shapesOpen = false }, containerColor = Palette.panel) {
+                Text(tr("เลือกแล้วลากบนผืนผ้าใบ", "Pick one, then drag on the canvas"), style = MaterialTheme.typography.labelSmall, color = Palette.textFaint, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                for (row in shapeChoices.chunked(4)) Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((shape, corner) in row) {
+                        val on = pen.tool == TOOL_SHAPE && pen.shape == shape && pen.corner == corner
+                        val (w, h) = shapeBox(shape, 1f)
+                        Box(
+                            Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(if (on) Palette.accent.copy(alpha = .16f) else Color.Transparent)
+                                .clickable { shapesOpen = false; onPen(pen.copy(tool = TOOL_SHAPE, shape = shape, corner = corner)) },
+                            contentAlignment = Alignment.Center,
+                        ) { ShapeThumb(shape, corner, if (on) 0xFF2DD4BF else 0xFFD8DAE0, 0L, 0f, w / h, Modifier.size(26.dp)) }
+                    }
+                }
+            }
+        }
+        ToolButton(Icons.Outlined.HorizontalRule, tr("เส้นตรง (Shift: ทีละ 45°)", "Straight line (Shift: 45° steps)"), { onPen(pen.copy(tool = TOOL_LINE)) }, selected = pen.tool == TOOL_LINE)
+        ToolButton(Icons.Outlined.Title, tr("ข้อความ", "Text"), { onPen(pen.copy(tool = TOOL_TEXT)) }, selected = pen.tool == TOOL_TEXT)
+    }
+}
+
+private val inkColors = listOf(0xFF111111, 0xFFFFFFFF, 0xFFFF3B30, 0xFFFF9500, 0xFFFFCC00, 0xFF34C759, 0xFF0A84FF, 0xFFAF52DE)
+
+/** The pen's and the line's colour and width, over the canvas while one of them is the tool. */
+@Composable
+private fun PenStrip(pen: Pen, onPen: (Pen) -> Unit, modifier: Modifier) {
+    Row(
+        modifier.clip(RoundedCornerShape(12.dp)).background(Palette.panel.copy(alpha = .95f)).border(1.dp, Palette.line, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        for (c in inkColors) {
+            val on = (pen.color and 0xFFFFFF) == (c and 0xFFFFFF)
+            Box(
+                Modifier.size(22.dp).clip(CircleShape).background(Color(c.toInt()))
+                    .border(if (on) 2.dp else 1.dp, if (on) Palette.accent else Palette.line, CircleShape)
+                    .clickable { onPen(pen.copy(color = c)) },
+            )
+        }
+        NumberField(tr("หนา", "W"), pen.width, { onPen(pen.copy(width = it)) }, { onPen(pen.copy(width = it)) }, Modifier.width(84.dp), suffix = "px", min = 1f, max = 200f)
+    }
+}
+
+/** A small picture of what [l] is, for the layer list. */
+@Composable
+private fun LayerThumb(l: Layer, images: Map<String, ImageBitmap>) {
+    if (l.kind == KIND_SHAPE) {
+        val clear = (l.fill ushr 24) == 0L
+        ShapeThumb(l.shape, l.corner, l.fill, if (clear) 0xFFB0B3BA else l.stroke, if (clear) 3f else 0f, l.w / l.h, Modifier.size(26.dp))
+    } else if (l.kind == KIND_INK) {
+        Canvas(Modifier.size(26.dp)) {
+            val s = min(size.width / l.w, size.height / l.h)
+            withTransform({ translate((size.width - l.w * s) / 2f, (size.height - l.h * s) / 2f); scale(s, s, Offset.Zero) }) {
+                drawInkLayer(l.copy(x = l.w / 2f, y = l.h / 2f, rotation = 0f, opacity = 1f, strokeWidth = 2.5f / s))
+            }
+        }
+    } else if (l.kind == KIND_TEXT) {
+        Icon(Icons.Outlined.Title, null, Modifier.size(22.dp), tint = Palette.textDim)
+    } else images[l.src]?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
 }

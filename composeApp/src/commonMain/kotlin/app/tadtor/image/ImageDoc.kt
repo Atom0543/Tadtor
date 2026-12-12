@@ -5,7 +5,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -20,7 +24,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.serialization.Serializable
 import kotlin.math.PI
+import app.tadtor.TextSpec
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -28,6 +34,8 @@ import kotlin.math.sin
 // What a layer is.
 const val KIND_PICTURE = 0
 const val KIND_SHAPE = 1
+const val KIND_TEXT = 2
+const val KIND_INK = 3
 
 // Which shape a shape layer draws.
 const val SHAPE_RECT = 0
@@ -47,6 +55,8 @@ const val SHAPE_RING = 10
  * Crop keeps the part of the source between the fractions [cropL]..[cropR] and [cropT]..[cropB].
  * A shape ([kind] [KIND_SHAPE]) has no [src]: it draws [shape] filled with [fill] (ARGB, 0 = none) and outlined
  * [strokeWidth] px wide in [stroke]; [corner] rounds a rectangle's corners, as a share of its shorter side (0..0.5).
+ * A text ([KIND_TEXT]) draws [text] stretched to its box, over a copy of itself in [shadow] moved by [shadowX], [shadowY].
+ * A pen line ([KIND_INK]) runs through [ink], x,y pairs as shares of its box, [strokeWidth] px wide in [stroke].
  * Layers sharing a non-empty [gid] are one group: picked, moved and sized together.
  */
 @Serializable
@@ -75,6 +85,11 @@ data class Layer(
     val strokeWidth: Float = 0f,
     val corner: Float = 0f,
     val gid: String = "",
+    val text: TextSpec? = null,
+    val shadow: Long = 0L,
+    val shadowX: Float = 0f,
+    val shadowY: Float = 0f,
+    val ink: List<Float> = emptyList(),
 )
 
 /** An image project. [background] is ARGB; 0 means transparent. Layers are drawn first to last (last on top). */
@@ -143,6 +158,54 @@ fun DrawScope.drawShapeLayer(l: Layer) {
     }
 }
 
+/** A text layer: [img] is its words drawn, stretched to the layer's box; the shadow goes first. */
+fun DrawScope.drawTextLayer(l: Layer, img: ImageBitmap) {
+    if (!l.visible) return
+    val size = IntSize(l.w.roundToInt().coerceAtLeast(1), l.h.roundToInt().coerceAtLeast(1))
+    val at = IntOffset((l.x - l.w / 2f).roundToInt(), (l.y - l.h / 2f).roundToInt())
+    placed(l) {
+        if ((l.shadow ushr 24) != 0L) {
+            drawImage(
+                img, dstOffset = at + IntOffset(l.shadowX.roundToInt(), l.shadowY.roundToInt()), dstSize = size, alpha = l.opacity,
+                colorFilter = ColorFilter.tint(Color(l.shadow.toInt()), BlendMode.SrcIn),
+            )
+        }
+        drawImage(img, dstOffset = at, dstSize = size, alpha = l.opacity)
+    }
+}
+
+/** A pen line: smooth through its points, round at the ends and bends. */
+fun DrawScope.drawInkLayer(l: Layer) {
+    if (!l.visible || l.ink.size < 2) return
+    val left = l.x - l.w / 2f
+    val top = l.y - l.h / 2f
+    val pts = (0 until l.ink.size / 2).map { i -> Offset(left + l.ink[2 * i] * l.w, top + l.ink[2 * i + 1] * l.h) }
+    val color = Color(l.stroke.toInt())
+    placed(l) {
+        if (pts.size == 1) { drawCircle(color, l.strokeWidth / 2f, pts[0], l.opacity); return@placed }
+        val path = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            // through the middle of each step, bending at the points: no corners
+            for (i in 1 until pts.size - 1) {
+                val m = (pts[i] + pts[i + 1]) / 2f
+                quadraticTo(pts[i].x, pts[i].y, m.x, m.y)
+            }
+            lineTo(pts.last().x, pts.last().y)
+        }
+        drawPath(path, color, l.opacity, Stroke(l.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+/** A pen layer for points [pts] (canvas pixels) drawn [width] px wide in [color]: its box is round the points. */
+fun inkLayer(id: String, name: String, pts: List<Offset>, color: Long, width: Float): Layer {
+    val l = pts.minOf { it.x }
+    val t = pts.minOf { it.y }
+    val w = max(1f, pts.maxOf { it.x } - l)
+    val h = max(1f, pts.maxOf { it.y } - t)
+    val ink = pts.flatMap { listOf((it.x - l) / w, (it.y - t) / h) }
+    return Layer(id, name, "", l + w / 2f, t + h / 2f, w, h, kind = KIND_INK, stroke = color, strokeWidth = width, lockRatio = false, ink = ink)
+}
+
 /** [shape] filling a box of [size] at the origin: [fill] inside and a [width]-wide [stroke] line on its edge (clear colours draw nothing). */
 fun DrawScope.drawShape(shape: Int, size: Size, corner: Float, fill: Long, stroke: Long, width: Float, alpha: Float = 1f) {
     val path = shapePath(shape, size.width, size.height, corner)
@@ -196,22 +259,24 @@ fun shapePath(shape: Int, w: Float, h: Float, corner: Float): Path {
     else box(h, corner.coerceIn(0f, .5f) * min(w, h))
 }
 
-/** Draws the whole doc in canvas pixel space (the caller scales). */
-fun DrawScope.drawDoc(doc: ImageDoc, images: Map<String, ImageBitmap>) {
+/** Draws the whole doc in canvas pixel space (the caller scales); [text] draws a text layer's words. */
+fun DrawScope.drawDoc(doc: ImageDoc, images: Map<String, ImageBitmap>, text: (TextSpec) -> ImageBitmap? = { null }) {
     if (doc.background != 0L) drawRect(Color(doc.background.toInt()), size = Size(doc.width.toFloat(), doc.height.toFloat()))
     for (l in doc.layers) {
         if (l.kind == KIND_SHAPE) drawShapeLayer(l)
+        else if (l.kind == KIND_INK) drawInkLayer(l)
+        else if (l.kind == KIND_TEXT) l.text?.let(text)?.let { drawTextLayer(l, it) }
         else images[l.src]?.let { drawLayer(l, it) }
     }
 }
 
 /** Renders the doc into a new bitmap, [scale] times its size (used for export and thumbnails). */
-fun renderDoc(doc: ImageDoc, images: Map<String, ImageBitmap>, scale: Float): ImageBitmap {
+fun renderDoc(doc: ImageDoc, images: Map<String, ImageBitmap>, scale: Float, text: (TextSpec) -> ImageBitmap? = { null }): ImageBitmap {
     val w = (doc.width * scale).roundToInt().coerceAtLeast(1)
     val h = (doc.height * scale).roundToInt().coerceAtLeast(1)
     val bmp = ImageBitmap(w, h)
     CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bmp), Size(w.toFloat(), h.toFloat())) {
-        withTransform({ scale(scale, scale, Offset.Zero) }) { drawDoc(doc, images) }
+        withTransform({ scale(scale, scale, Offset.Zero) }) { drawDoc(doc, images, text) }
     }
     return bmp
 }

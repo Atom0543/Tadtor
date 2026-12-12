@@ -99,10 +99,13 @@ class RenderImagePhone {
             listOf(
                 Layer("a", "ป้าย", "", 540f, 760f, 700f, 220f, kind = KIND_SHAPE, shape = SHAPE_BANNER, fill = 0xFFFFD45E),
                 Layer("b", "หัวใจ", "", 540f, 400f, 360f, 360f, kind = KIND_SHAPE, shape = SHAPE_HEART, fill = 0xFFFF7A8A),
+                inkLayer("c", "เส้นปากกา", listOf(androidx.compose.ui.geometry.Offset(120f, 180f), androidx.compose.ui.geometry.Offset(200f, 120f), androidx.compose.ui.geometry.Offset(300f, 190f), androidx.compose.ui.geometry.Offset(380f, 110f)), 0xFF0A84FF, 14f),
+                Layer("d", "ลดราคา", "", 540f, 760f, 520f, 150f, kind = KIND_TEXT, text = app.tadtor.TextSpec("ลดราคา", size = 120f, bold = true, color = 0xFF111111), shadow = 0x66000000, shadowX = 8f, shadowY = 8f),
             ),
         )
         app.tadtor.Store.writeProjectFile(meta, "image.json", app.tadtor.json.encodeToString(ImageDoc.serializer(), doc))
         try {
+            renderScreen("image-desktop") { ImageEditor(meta, {}, {}) }
             renderScreen("image-phone") {
                 androidx.compose.foundation.layout.Box(Modifier.size(390.dp, 820.dp)) { ImageEditor(meta, {}, {}) }
             }

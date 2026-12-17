@@ -34,6 +34,11 @@ import app.tadtor.audio.mixParts
 import app.tadtor.audio.newId
 import app.tadtor.encodePng
 import app.tadtor.image.ImageDoc
+import app.tadtor.image.KIND_INK
+import app.tadtor.image.KIND_LINE
+import app.tadtor.image.KIND_PICTURE
+import app.tadtor.image.KIND_SHAPE
+import app.tadtor.image.KIND_TEXT
 import app.tadtor.image.renderDoc
 import app.tadtor.importPicture
 import app.tadtor.json
@@ -57,6 +62,7 @@ import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
@@ -105,6 +111,8 @@ fun importImageProject(from: ProjectMeta, toId: String, cw: Int, ch: Int, images
     val src = Store.readProjectFile(from.id, "image.json")?.let { runCatching { json.decodeFromString<ImageDoc>(it) }.getOrNull() } ?: return null
     val copied = mutableMapOf<String, String>()
     val layers = src.layers.mapNotNull { l ->
+        // a shape, a text or a pen line has no picture to bring
+        if (l.kind != KIND_PICTURE) return@mapNotNull l
         val name = copied[l.src] ?: (importPicture(toId, Store.assetPath(from.id, l.src)) ?: return@mapNotNull null).let { (n, img) ->
             images[n] = img
             copied[l.src] = n
@@ -113,7 +121,8 @@ fun importImageProject(from: ProjectMeta, toId: String, cw: Int, ch: Int, images
         l.copy(src = name)
     }
     val group = src.copy(layers = layers)
-    val flat = renderDoc(group, images, min(1f, 2000f / max(src.width, src.height)))
+    val words = OverlayArt()
+    val flat = renderDoc(group, images, min(1f, 2000f / max(src.width, src.height))) { words.text(it) }
     val name = "${newId()}_group.png"
     Store.writeBytes(Path(Store.assetPath(toId, name)), encodePng(flat))
     images[name] = flat
@@ -124,11 +133,18 @@ fun importImageProject(from: ProjectMeta, toId: String, cw: Int, ch: Int, images
 /** Splits a grouped overlay back into one overlay per visible layer, each following the group's keys. */
 fun ungroup(o: Overlay, projectId: String, images: MutableMap<String, ImageBitmap>): List<Overlay> {
     val g = o.group ?: return listOf(o)
-    return g.layers.filter { it.visible && images[it.src] != null }.mapIndexed { i, l ->
-        val w = ceil(l.w).toInt().coerceAtLeast(1)
-        val h = ceil(l.h).toInt().coerceAtLeast(1)
+    val words = OverlayArt()
+    return g.layers.filter { g.shown(it) && (it.kind != KIND_PICTURE || images[it.src] != null) }.mapIndexed { i, l ->
+        // an outline or a pen line reaches half its width past the box, a shadow as far as it is moved: the picture is made that much bigger
+        val pad = if (l.kind == KIND_INK || l.kind == KIND_LINE || (l.kind == KIND_SHAPE && (l.stroke ushr 24) != 0L)) l.strokeWidth
+        else if (l.kind == KIND_TEXT && (l.shadow ushr 24) != 0L) 2f * max(abs(l.shadowX), abs(l.shadowY))
+        else 0f
+        val ew = l.w + pad
+        val eh = l.h + pad
+        val w = ceil(ew).toInt().coerceAtLeast(1)
+        val h = ceil(eh).toInt().coerceAtLeast(1)
         val single = ImageDoc(w, h, 0, listOf(l.copy(x = w / 2f, y = h / 2f, rotation = 0f, flipH = false, flipV = false, opacity = 1f)))
-        val bmp = renderDoc(single, images, 1f)
+        val bmp = renderDoc(single, images, 1f) { words.text(it) }
         val name = "${newId()}_${l.name.take(40)}.png"
         Store.writeBytes(Path(Store.assetPath(projectId, name)), encodePng(bmp))
         images[name] = bmp
@@ -142,7 +158,7 @@ fun ungroup(o: Overlay, projectId: String, images: MutableMap<String, ImageBitma
             val r = rot(Offset(lx, ly), k.rotation)
             val lr = if (k.flipH != k.flipV) -l.rotation else l.rotation
             k.copy(
-                x = k.x + r.x, y = k.y + r.y, w = l.w * sx, h = l.h * sy,
+                x = k.x + r.x, y = k.y + r.y, w = ew * sx, h = eh * sy,
                 rotation = (((k.rotation + lr) % 360f) + 360f) % 360f, opacity = k.opacity * l.opacity,
                 flipH = k.flipH != l.flipH, flipV = k.flipV != l.flipV,
             )

@@ -143,6 +143,13 @@ fun ToolButton(icon: ImageVector, description: String, onClick: () -> Unit, enab
 @Composable
 fun Gap(w: Int) = Spacer(Modifier.width(w.dp))
 
+/**
+ * Runs [content] in a recomposition scope of its own: state it reads that changes many times a second (the playhead,
+ * the playing frame) then redoes only this part, not the whole screen around it.
+ */
+@Composable
+fun Isolated(content: @Composable () -> Unit) = content()
+
 /** A red line under the top bar saying what went wrong; [onClose] hides it. */
 @Composable
 fun ErrorStrip(text: String, onClose: () -> Unit) {

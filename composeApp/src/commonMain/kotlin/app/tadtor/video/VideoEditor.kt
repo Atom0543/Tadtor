@@ -38,7 +38,6 @@ import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.outlined.PhotoFilter
 import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.ui.graphics.Brush
 import app.tadtor.ON_ANDROID
@@ -79,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -127,6 +127,7 @@ import app.tadtor.ExportDialog
 import app.tadtor.ExportJob
 import app.tadtor.Fonts
 import app.tadtor.Gap
+import app.tadtor.Isolated
 import app.tadtor.History
 import app.tadtor.OverlayArt
 import app.tadtor.Palette
@@ -401,40 +402,44 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             if (a.src !in peaks) Peaks.of(meta.id, a.src, a.srcLen) { peaks[a.src] = it }?.let { peaks[a.src] = it }
         }
     }
-    // floating videos' frames under the playhead (playback sets them itself)
-    val floating = doc.overlays.filter { it.kind == OV_VIDEO && playhead >= it.at && playhead < it.end }
-    LaunchedEffect(floating.map { it.id to ((it.inS + playhead - it.at) * 30).toLong() }, playback.playing) {
-        if (playback.playing) return@LaunchedEffect
-        delay(40)
-        for (o in floating) {
-            val (w, h) = o.decodeSize(480)
-            withContext(Dispatchers.IO) { videoFrame(Store.assetPath(meta.id, o.src), o.inS + playhead - o.at, w, h) }?.let { showOverlayFrame(o.videoKey, it) }
+    // the frames under the playhead while paused (playback sets them itself), in a scope of their own: the playhead
+    // moving re-runs only this, not the whole editor
+    Isolated {
+        // floating videos
+        val floating = doc.overlays.filter { it.kind == OV_VIDEO && playhead >= it.at && playhead < it.end }
+        LaunchedEffect(floating.map { it.id to ((it.inS + playhead - it.at) * 30).toLong() }, playback.playing) {
+            if (playback.playing) return@LaunchedEffect
+            delay(40)
+            for (o in floating) {
+                val (w, h) = o.decodeSize(480)
+                withContext(Dispatchers.IO) { videoFrame(Store.assetPath(meta.id, o.src), o.inS + playhead - o.at, w, h) }?.let { showOverlayFrame(o.videoKey, it) }
+            }
         }
-    }
-    // the still frames under the playhead (playback sets frames itself): the clip, and during a transition the one coming in
-    val under = doc.mainAt(playhead)
-    val srcT = under?.let { it.a.srcAt(playhead - it.aStart) }
-    LaunchedEffect(under?.a?.id, under?.a?.src, under?.a?.cutout, srcT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
-        if (playback.playing) return@LaunchedEffect
-        val c = under?.a
-        if (c == null || c.kind != CLIP_VIDEO || srcT == null) { showFrame(null); return@LaunchedEffect }
-        // just paused on this frame: it is already showing (only once, so a change to the clip decodes it again)
-        val kept = playedA == c.id to (srcT * 30).toLong()
-        playedA = null
-        if (kept) return@LaunchedEffect
-        delay(40)
-        showFrame(withContext(Dispatchers.IO) { clipFrame(meta.id, c, srcT, pw, ph) })
-    }
-    val inT = under?.b?.let { it.srcAt(playhead - under.bStart) }
-    LaunchedEffect(under?.b?.id, under?.b?.src, under?.b?.cutout, inT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
-        if (playback.playing) return@LaunchedEffect
-        val c = under?.b
-        if (c == null || c.kind != CLIP_VIDEO || inT == null) { showNext(null); return@LaunchedEffect }
-        val kept = playedB == c.id to (inT * 30).toLong()
-        playedB = null
-        if (kept) return@LaunchedEffect
-        delay(40)
-        showNext(withContext(Dispatchers.IO) { clipFrame(meta.id, c, inT, pw, ph) })
+        // the clip, and during a transition the one coming in
+        val under = doc.mainAt(playhead)
+        val srcT = under?.let { it.a.srcAt(playhead - it.aStart) }
+        LaunchedEffect(under?.a?.id, under?.a?.src, under?.a?.cutout, srcT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
+            if (playback.playing) return@LaunchedEffect
+            val c = under?.a
+            if (c == null || c.kind != CLIP_VIDEO || srcT == null) { showFrame(null); return@LaunchedEffect }
+            // just paused on this frame: it is already showing (only once, so a change to the clip decodes it again)
+            val kept = playedA == c.id to (srcT * 30).toLong()
+            playedA = null
+            if (kept) return@LaunchedEffect
+            delay(40)
+            showFrame(withContext(Dispatchers.IO) { clipFrame(meta.id, c, srcT, pw, ph) })
+        }
+        val inT = under?.b?.let { it.srcAt(playhead - under.bStart) }
+        LaunchedEffect(under?.b?.id, under?.b?.src, under?.b?.cutout, inT?.let { (it * 30).toLong() }, playback.playing, pw, ph) {
+            if (playback.playing) return@LaunchedEffect
+            val c = under?.b
+            if (c == null || c.kind != CLIP_VIDEO || inT == null) { showNext(null); return@LaunchedEffect }
+            val kept = playedB == c.id to (inT * 30).toLong()
+            playedB = null
+            if (kept) return@LaunchedEffect
+            delay(40)
+            showNext(withContext(Dispatchers.IO) { clipFrame(meta.id, c, inT, pw, ph) })
+        }
     }
 
     fun save(d: VideoDoc) = scope.launch(Dispatchers.IO) { Store.writeProjectFile(meta, VIDEO_DOC, json.encodeToString(d)) }
@@ -1005,27 +1010,34 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
         if (small) sheet = if (tool == TOOL_NONE) SHEET_NONE else SHEET_EDIT
     }
     val selOverlays = doc.overlays.filter { it.id in sel }
-    val inside = span(selected)?.let { (s, e) -> playhead > s + .05 && playhead < e - .05 } ?: false
+    // whether the playhead is inside the selection, or over a main clip: derived, so the playhead moving changes
+    // them (and redoes the tool bar) only when they flip
+    val inside by remember { derivedStateOf { span(sel.singleOrNull())?.let { (s, e) -> playhead > s + .05 && playhead < e - .05 } ?: false } }
+    val onClip by remember { derivedStateOf { history.current.mainAt(playhead) != null } }
 
+    // in a scope of its own: the playhead and the playing frame change it many times a second
     @Composable
-    fun preview(modifier: Modifier) = VideoPreview(
-        doc, playhead, if (under?.a?.kind == CLIP_IMAGE) images[under.a.src] else frame, if (under?.b?.kind == CLIP_IMAGE) images[under.b.src] else frameIn, if (vframes.isEmpty()) images else images + vframes, art, if (full) emptySet() else sel,
-        clip = if (full || selClip == null) null else doc.canvas.let { (cw, ch) -> selClip.track(doc.starts()[doc.clips.indexOf(selClip)], cw, ch) },
-        zoom = viewZoom,
-        pan = viewPan,
-        modifier = modifier,
-        onSelect = ::pick,
-        onView = { z, p -> viewZoom = z; viewPan = p },
-        onPreview = { list ->
-            // a dragged main clip comes back as an overlay with its id
-            val d = history.committed
-            history.preview(d.copy(
-                overlays = d.overlays.map { o -> list.firstOrNull { it.id == o.id } ?: o },
-                clips = d.clips.map { c -> list.firstOrNull { it.id == c.id }?.let { o -> d.canvas.let { (cw, ch) -> c.fromTrack(o, cw, ch) } } ?: c },
-            ))
-        },
-        onCommit = { history.commitPreview(); save(history.current) },
-    )
+    fun preview(modifier: Modifier) = Isolated {
+        val under = doc.mainAt(playhead)
+        VideoPreview(
+            doc, playhead, if (under?.a?.kind == CLIP_IMAGE) images[under.a.src] else frame, if (under?.b?.kind == CLIP_IMAGE) images[under.b.src] else frameIn, if (vframes.isEmpty()) images else images + vframes, art, if (full) emptySet() else sel,
+            clip = if (full || selClip == null) null else doc.canvas.let { (cw, ch) -> selClip.track(doc.starts()[doc.clips.indexOf(selClip)], cw, ch) },
+            zoom = viewZoom,
+            pan = viewPan,
+            modifier = modifier,
+            onSelect = ::pick,
+            onView = { z, p -> viewZoom = z; viewPan = p },
+            onPreview = { list ->
+                // a dragged main clip comes back as an overlay with its id
+                val d = history.committed
+                history.preview(d.copy(
+                    overlays = d.overlays.map { o -> list.firstOrNull { it.id == o.id } ?: o },
+                    clips = d.clips.map { c -> list.firstOrNull { it.id == c.id }?.let { o -> d.canvas.let { (cw, ch) -> c.fromTrack(o, cw, ch) } } ?: c },
+                ))
+            },
+            onCommit = { history.commitPreview(); save(history.current) },
+        )
+    }
 
     val tabs = listOf(
         Triple(Icons.Outlined.VideoLibrary, tr("สื่อ", "Media"), TAB_MEDIA), Triple(Icons.Outlined.LibraryMusic, tr("เสียง", "Audio"), TAB_AUDIO),
@@ -1151,9 +1163,12 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             else if (tool == TOOL_FILTER) FilterSection(selClip.look, sample, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
             else if (tool == TOOL_ADJUST) AdjustSection(selClip.look, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
             else if (tool == TOOL_CHROMA) ChromaSection(selClip.look, sample, { l -> onPreview { it.copy(look = l) } }, { l -> onChange { it.copy(look = l) } })
-            else if (tool == TOOL_ANIM) EffectSection(selClip.animIn, selClip.animOut, selClip.animDur, false) { i, o, d -> onChange { it.copy(animIn = i, animOut = o, animDur = d) } }
-            else if (tool == TOOL_CAMERA) CameraSection(selClip.move) { m -> onChange { it.copy(move = m) } }
-            else if (tool == TOOL_KEYS) ClipKeySections(selClip, clipStart, playhead - clipStart, cw, ch, onPreview, onChange, ::seek)
+            else if (tool == TOOL_ANIM) {
+                EffectSection(selClip.animIn, selClip.animOut, selClip.animDur, false) { i, o, d -> onChange { it.copy(animIn = i, animOut = o, animDur = d) } }
+                // the camera moves sit with the entrance and exit
+                CameraSection(selClip.move, selClip.moveDur, selClip.length) { m, d -> onChange { it.copy(move = m, moveDur = d) } }
+            }
+            else if (tool == TOOL_KEYS) Isolated { ClipKeySections(selClip, clipStart, playhead - clipStart, cw, ch, onPreview, onChange, ::seek) }
             else ClipPanel(selClip, onPreview, onChange, ::delete)
         } else if (over != null) {
             val setO = { o: Overlay -> commit(history.current.copy(overlays = history.current.overlays.update(o.id) { o })) }
@@ -1173,19 +1188,19 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             else if (tool == TOOL_CHROMA) ChromaSection(over.look, sample, { l -> previewO(over.copy(look = l)) }, { l -> setO(over.copy(look = l)) })
             else if (tool == TOOL_ANIM) EffectSection(over.animIn, over.animOut, over.animDur, over.kind == OV_TEXT) { i, o, d -> setO(over.copy(animIn = i, animOut = o, animDur = d)) }
             else if (tool == TOOL_LOOP) MotionSection(over, setO)
-            else if (tool == TOOL_KEYS) KeySections(over, playhead - over.at, previewO, setO, ::seek, lockable = true)
+            else if (tool == TOOL_KEYS) Isolated { KeySections(over, playhead - over.at, previewO, setO, ::seek, lockable = true) }
             else OverlayPanel(over, previewO, setO, onUngroup = ::ungroup, onDelete = ::delete) {
                 if (over.kind == OV_STICKER) PanelSection(tr("สี", "Colour")) { ColorRow(over.tint, { setO(over.copy(tint = it)) }) }
             }
         } else if (sound != null) {
-            AudioClipPanel(
+            Isolated { AudioClipPanel(
                 sound,
                 playhead - sound.at,
                 { f -> history.preview(history.current.copy(audio = history.current.audio.update(sound.id, f))) },
                 { f -> commit(history.current.copy(audio = history.current.audio.update(sound.id, f))) },
                 ::seek,
                 ::delete,
-            )
+            ) }
         } else if (sel.size > 1) {
             PanelSection(tr("เลือกอยู่ ${sel.size} ชิ้น", "${sel.size} selected")) {
                 Text(
@@ -1223,7 +1238,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             ToolButton(Icons.Outlined.SkipPrevious, tr("ไปต้น", "To start"), { seek(0.0) })
             ToolButton(if (playback.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, tr("เล่น / หยุด (Space)", "Play / pause (Space)"), ::toggle)
             Gap(6)
-            Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim)
+            Isolated { Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim) }
             Gap(10)
             zoomControls()
             Gap(4)
@@ -1239,7 +1254,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 // the tools scroll sideways when the screen is too narrow for all of them
                 Row(Modifier.fillMaxHeight().horizontalScroll(bar).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ToolTile(Icons.Outlined.ContentCut, tr("แยก", "Split"), enabled = selected != null && inside || (selected == null && under != null)) { split() }
+                    ToolTile(Icons.Outlined.ContentCut, tr("แยก", "Split"), enabled = selected != null && inside || (selected == null && onClip)) { split() }
                     // only what applies to the selection shows
                     if (inside) {
                         ToolTile(Icons.Outlined.FirstPage, tr("ตัดหน้า", "Trim start")) { trimTo(true) }
@@ -1327,7 +1342,8 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
             TLane(KIND_AUDIO, tr("เสียง ${i + 1}", "Sound ${i + 1}"), 48.dp, doc.audio.filter { it.lane == i }.map { it.toItem(Palette.audio, peaks[it.src]) })
         }
         Box(modifier) {
-            Timeline(
+            // in a scope of its own: the playhead moving redraws the timeline, not the editor around it
+            Isolated { Timeline(
                 lanes = lanes, playhead = playhead, selected = sel, probe = probe,
                 modifier = Modifier.fillMaxSize().onGloballyPositioned { timelineBox = it.boundsInRoot() },
                 onSeek = ::seek,
@@ -1355,7 +1371,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     commit(b.copy(clips = b.clips.filter { it.id != id }.toMutableList().apply { add(index.coerceIn(0, size), c) }))
                 },
                 onTrim = ::trim,
-            )
+            ) }
             addAt?.let { at ->
                 Box(Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.size(1.dp)) {
                     DropdownMenu(true, onDismissRequest = { addAt = null }, containerColor = Palette.raised) {
@@ -1495,7 +1511,7 @@ fun VideoEditor(meta: ProjectMeta, startFiles: List<String>, onBack: () -> Unit,
                     ToolButton(Icons.Outlined.SkipPrevious, tr("ไปต้น", "To start"), { seek(0.0) })
                     ToolButton(if (playback.playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, tr("เล่น / หยุด (Space)", "Play / pause (Space)"), ::toggle)
                     Gap(8)
-                    Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim)
+                    Isolated { Text("${fmtTime(playhead)} / ${fmtTime(total)}", style = MaterialTheme.typography.labelLarge, color = Palette.textDim) }
                     Spacer(Modifier.weight(1f))
                     zoomControls()
                     Gap(10)
@@ -1683,7 +1699,7 @@ private fun toolsFor(clip: VClip?, over: Overlay?): List<Int> =
     if (clip != null) {
         (if (clip.kind == CLIP_VIDEO) listOf(TOOL_SPEED) + (if (clip.hasAudio) listOf(TOOL_SOUND) else emptyList()) else emptyList()) +
             (if (clip.kind != CLIP_COLOR) listOf(TOOL_FILTER, TOOL_ADJUST, TOOL_CHROMA) else emptyList()) +
-            listOf(TOOL_ANIM, TOOL_CAMERA, TOOL_KEYS)
+            listOf(TOOL_ANIM, TOOL_KEYS)
     } else if (over != null) {
         (if (over.kind == OV_TEXT) listOf(TOOL_TEXT) else emptyList()) +
             (if (over.kind == OV_PICTURE || over.kind == OV_VIDEO) listOf(TOOL_FILTER, TOOL_ADJUST, TOOL_CHROMA) else emptyList()) +
@@ -1697,7 +1713,6 @@ private fun toolIcon(tool: Int): ImageVector =
     else if (tool == TOOL_ADJUST) Icons.Outlined.Tune
     else if (tool == TOOL_ANIM) Icons.Outlined.Animation
     else if (tool == TOOL_LOOP) Icons.Outlined.Loop
-    else if (tool == TOOL_CAMERA) Icons.Outlined.Videocam
     else if (tool == TOOL_KEYS) Icons.Outlined.OpenWith
     else if (tool == TOOL_CHROMA) Icons.Outlined.Colorize
     else Icons.Outlined.TextFields

@@ -182,7 +182,9 @@ fun Timeline(
     val lanesNow by rememberUpdatedState(lanes)
     val playNow by rememberUpdatedState(playhead)
     val wheelPans by rememberUpdatedState(LocalSettings.current.wheelPans)
-    val measurer = rememberTextMeasurer()
+    // room for every ruler label, block name and row name on screen: with the default 8 they pushed each other out
+    // and were laid out again on every frame the playhead moved
+    val measurer = rememberTextMeasurer(cacheSize = 96)
     BoxWithConstraints(modifier.background(Palette.panel).clipToBounds()) {
         val labelW = with(androidx.compose.ui.platform.LocalDensity.current) { 76.dp.toPx() }
         v.width = constraints.maxWidth - labelW

@@ -103,6 +103,7 @@ import app.tadtor.Palette
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import app.tadtor.PanelDivider
@@ -166,7 +167,6 @@ const val TOOL_FILTER = 3
 const val TOOL_ADJUST = 4
 const val TOOL_ANIM = 5
 const val TOOL_LOOP = 6
-const val TOOL_CAMERA = 7
 const val TOOL_KEYS = 8
 const val TOOL_TEXT = 9
 const val TOOL_CHROMA = 10
@@ -180,7 +180,6 @@ fun toolName(tool: Int): String =
     else if (tool == TOOL_ADJUST) tr("ปรับสี", "Adjust")
     else if (tool == TOOL_ANIM) tr("ท่าเข้า-ออก", "In & out")
     else if (tool == TOOL_LOOP) tr("ท่าวนซ้ำ", "Loop")
-    else if (tool == TOOL_CAMERA) tr("กล้องเคลื่อน", "Camera")
     else if (tool == TOOL_KEYS) tr("คีย์เฟรม", "Keyframes")
     else if (tool == TOOL_TEXT) tr("แก้ข้อความ", "Text")
     else if (tool == TOOL_CHROMA) tr("โครมาคีย์", "Chroma key")
@@ -253,13 +252,35 @@ fun ClipSoundSection(clip: VClip, onPreview: ((VClip) -> VClip) -> Unit, onChang
     }
 }
 
-/** The ready-made camera moves over a main clip, each tile playing its move. */
+/**
+ * The ready-made camera moves over a main clip [length] seconds long, each tile playing its move. A zoom or a pan
+ * takes [moveDur] seconds from the clip's start (set here) and then holds; a punch is quick; a shake goes on through
+ * the whole clip. [onChange] gets the move and its length.
+ */
 @Composable
-fun CameraSection(move: Int, onPick: (Int) -> Unit) {
+fun CameraSection(move: Int, moveDur: Float, length: Double, onChange: (Int, Float) -> Unit) {
     PanelSection(tr("กล้องเคลื่อน", "Camera move")) {
-        DemoGrid((0 until MOVE_COUNT).toList(), moveNames(), move, onPick) { k, s ->
-            // the move over three seconds, again and again
-            demoMove(k, (s % 3.0 / 3.0).toFloat())
+        DemoGrid((0 until MOVE_COUNT).toList(), moveNames(), move, { m -> onChange(m, moveDur) }) { k, s ->
+            // a zoom or a pan over three seconds, again and again; the shake just goes on
+            demoMove(k, if (k == MOVE_SHAKE) s else s % 3.0)
+        }
+        val note =
+            if (move == MOVE_SHAKE) tr("สั่นตลอดทั้งคลิป", "Shakes all through the clip")
+            else if (move == MOVE_PUNCH) tr("ซูมกระแทกตอนต้นคลิป แล้วค้างไว้", "Punches in at the clip's start, then holds")
+            else ""
+        if (note.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(note, style = MaterialTheme.typography.bodySmall, color = Palette.textDim)
+        }
+    }
+    if (move >= MOVE_ZOOM_IN && move <= MOVE_PAN_DOWN) {
+        PanelSection(tr("เวลาเคลื่อนกล้อง", "Move length")) {
+            NumberField(
+                tr("วินาที", "Sec"), moveDur, { v -> onChange(move, v) }, { v -> onChange(move, v) }, Modifier.fillMaxWidth(),
+                suffix = "s", step = .1f, min = .2f, max = max(.2f, length.toFloat()), decimals = 1,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(tr("เคลื่อนจากต้นคลิป แล้วค้างไว้จนจบคลิป", "Moves from the clip's start, then holds to its end"), style = MaterialTheme.typography.bodySmall, color = Palette.textDim)
         }
     }
 }
@@ -417,9 +438,9 @@ private fun DrawScope.demoItem(m: Motion, d: Float) {
     }
 }
 
-/** A camera move [move] over the transition cards, [u] of the way through. */
-private fun DrawScope.demoMove(move: Int, u: Float) {
-    val m = moveMotion(move, u, size.width, size.height)
+/** A camera move [move] over the transition cards, [t] seconds in, a zoom or a pan taking three seconds. */
+private fun DrawScope.demoMove(move: Int, t: Double) {
+    val m = moveMotion(move, t, 3.0, size.width, size.height)
     val mid = Offset(size.width / 2, size.height / 2)
     withTransform({
         translate(m.dx, m.dy)

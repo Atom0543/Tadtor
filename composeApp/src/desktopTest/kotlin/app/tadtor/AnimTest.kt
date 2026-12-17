@@ -26,6 +26,7 @@ import app.tadtor.video.EffectSection
 import app.tadtor.video.Key
 import app.tadtor.video.MOVE_COUNT
 import app.tadtor.video.MOVE_PAN_LEFT
+import app.tadtor.video.MOVE_SHAKE
 import app.tadtor.video.MOVE_ZOOM_IN
 import app.tadtor.video.Overlay
 import app.tadtor.video.TR_FADE
@@ -69,10 +70,15 @@ class AnimTest {
         assertEquals(.5f, animFx(ANIM_FADE, .5f, 200f, 100f).alpha)
         assertEquals((1f - (1f - .125f)) * 100f * .8f, animFx(ANIM_SLIDE, .5f, 200f, 100f).dy, 1e-3f)
         assertTrue(abs(animFx(ANIM_SPIN, .2f, 200f, 100f).turn) > 10f)
-        // a camera move starts from the frame as it is
-        assertEquals(1f, moveMotion(MOVE_ZOOM_IN, 0f, 640f, 360f).sx)
-        assertTrue(moveMotion(MOVE_ZOOM_IN, 1f, 640f, 360f).sx > 1.1f)
-        for (m in 1 until MOVE_COUNT) assertTrue(moveMotion(m, .5f, 640f, 360f).sx >= 1f, "move $m shows past the picture's edge")
+        // a camera move starts from the frame as it is, takes its time, then holds
+        assertEquals(1f, moveMotion(MOVE_ZOOM_IN, 0.0, 3.0, 640f, 360f).sx)
+        assertTrue(moveMotion(MOVE_ZOOM_IN, 3.0, 3.0, 640f, 360f).sx > 1.1f)
+        assertEquals(moveMotion(MOVE_ZOOM_IN, 3.0, 3.0, 640f, 360f).sx, moveMotion(MOVE_ZOOM_IN, 90.0, 3.0, 640f, 360f).sx)
+        assertTrue(moveMotion(MOVE_ZOOM_IN, 1.5, 3.0, 640f, 360f).sx < moveMotion(MOVE_ZOOM_IN, 3.0, 3.0, 640f, 360f).sx)
+        for (m in 1 until MOVE_COUNT) assertTrue(moveMotion(m, 1.5, 3.0, 640f, 360f).sx >= 1f, "move $m shows past the picture's edge")
+        // a shake keeps going late in a long clip, as much as at its start
+        fun spread(from: Double) = (0 until 30).map { moveMotion(MOVE_SHAKE, from + it / 30.0, 3.0, 640f, 360f).dx }.let { it.max() - it.min() }
+        assertTrue(spread(0.0) > 8f && spread(80.0) > 8f, "the shake died down: ${spread(0.0)} then ${spread(80.0)}")
         // entrance first, exit last, nothing in the middle
         assertEquals(ANIM_ZOOM_IN, effectAt(ANIM_ZOOM_IN, ANIM_FADE, .5f, .1, 3.0).first)
         assertEquals(ANIM_FADE, effectAt(ANIM_ZOOM_IN, ANIM_FADE, .5f, 2.9, 3.0).first)
@@ -161,6 +167,31 @@ class AnimTest {
     }
 
     @Test
+    fun longClipsShakeAndZoomAsSet() = runBlocking {
+        Fonts.install()
+        ffmpegExe = assertNotNull(findFfmpeg(""))
+        val pa = File(out, "tr-a.png")
+        if (!pa.exists()) assertNull(runFfmpeg(listOf("-f", "lavfi", "-i", "testsrc2=size=640x360", "-frames:v", "1", pa.path)))
+        val meta = Store.createProject(TYPE_VIDEO, "คลิปยาวสั่น")
+        val a = Store.importAsset(meta.id, pa.path)
+        val pics = mapOf(a to assertNotNull(readBytes(Store.assetPath(meta.id, a)).toImageBitmap()))
+        suspend fun still(c: VClip, t: Double) = renderStill(VideoDoc(fps = 30, clips = listOf(c), background = 0xFF000000), meta.id, t, 360, pics).toAwtImage()
+        // a minute and a half in, a 100 s clip still shakes from one frame to the next
+        val shaking = VClip("s", a, "s", CLIP_IMAGE, 0.0, 100.0, 3600.0, move = MOVE_SHAKE)
+        val shake = meanDiff(still(shaking, 90.0), still(shaking, 90.0 + 2 / 30.0))
+        println("shake at 90 s: $shake")
+        assertTrue(shake > 3, "the shake died down on a long clip: $shake")
+        // a zoom set to 2 s moves over those 2 s and then holds, however long the clip
+        val zooming = VClip("z", a, "z", CLIP_IMAGE, 0.0, 100.0, 3600.0, move = MOVE_ZOOM_IN, moveDur = 2f)
+        val moving = meanDiff(still(zooming, .2), still(zooming, 1.8))
+        val held = meanDiff(still(zooming, 2.5), still(zooming, 80.0))
+        println("zoom: moving $moving, held $held")
+        assertTrue(moving > 3, "the zoom did not move in its 2 s: $moving")
+        assertTrue(held < .5, "the zoom kept going after its 2 s: $held")
+        Store.deleteProject(meta.id)
+    }
+
+    @Test
     fun selectedClipDragsOnThePreview() {
         val w = 800f
         val h = 500f
@@ -205,7 +236,7 @@ class AnimTest {
             TadtorTheme(LANG_TH) {
                 Column(Modifier.width(360.dp).verticalScroll(rememberScrollState())) {
                     EffectSection(clip.animIn, clip.animOut, clip.animDur, false) { _, _, _ -> }
-                    CameraSection(clip.move) {}
+                    CameraSection(clip.move, clip.moveDur, clip.length) { _, _ -> }
                     ClipKeySections(clip, 0.0, 1.0, 1920, 1080, {}, {}, {})
                 }
             }

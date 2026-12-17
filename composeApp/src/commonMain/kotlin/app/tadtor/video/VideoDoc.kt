@@ -99,11 +99,13 @@ data class VClip(
     val keys: List<Key> = emptyList(),
     val keyed: Boolean = false,
     @Transient val draft: Key? = null,
-    // entrance and exit effects, as an overlay's, and a ready-made camera move over the whole clip
+    // entrance and exit effects, as an overlay's, and a ready-made camera move: a zoom or a pan takes [moveDur]
+    // seconds from the clip's start and then holds, a punch is quick, a shake goes on through the whole clip
     val animIn: Int = ANIM_NONE,
     val animOut: Int = ANIM_NONE,
     val animDur: Float = .5f,
     val move: Int = MOVE_NONE,
+    val moveDur: Float = 3f,
 ) {
     val length get() = timeAt(outS)
 }
@@ -182,7 +184,7 @@ const val ANIM_SWING = 13
 const val ANIM_ELASTIC = 14
 const val ANIM_COUNT = 15
 
-// a ready-made camera move over a whole main clip
+// a ready-made camera move on a main clip
 const val MOVE_NONE = 0
 const val MOVE_ZOOM_IN = 1
 const val MOVE_ZOOM_OUT = 2
@@ -532,9 +534,14 @@ fun animFx(effect: Int, p: Float, w: Float, h: Float): Motion {
     else still
 }
 
-/** Ready-made camera move [move] over a [w]x[h] picture, [u] of the way through its clip (0..1). */
-fun moveMotion(move: Int, u: Float, w: Float, h: Float): Motion {
+/**
+ * Ready-made camera move [move] over a [w]x[h] picture, [t] seconds into its clip. A zoom or a pan takes [dur]
+ * seconds and then holds; a punch pushes in over the first moment; a shake goes on for as long as the clip, at
+ * the same pace on a long clip as on a short one.
+ */
+fun moveMotion(move: Int, t: Double, dur: Double, w: Float, h: Float): Motion {
     val big = 1.15f
+    val u = if (dur > 0) (t / dur).toFloat().coerceIn(0f, 1f) else 1f
     return if (move == MOVE_ZOOM_IN) (1f + .15f * u).let { Motion(sx = it, sy = it) }
     else if (move == MOVE_ZOOM_OUT) (big - .15f * u).let { Motion(sx = it, sy = it) }
     else if (move == MOVE_PAN_LEFT) Motion(dx = (.06f - .12f * u) * w, sx = big, sy = big)
@@ -542,11 +549,13 @@ fun moveMotion(move: Int, u: Float, w: Float, h: Float): Motion {
     else if (move == MOVE_PAN_UP) Motion(dy = (.06f - .12f * u) * h, sx = big, sy = big)
     else if (move == MOVE_PAN_DOWN) Motion(dy = (-.06f + .12f * u) * h, sx = big, sy = big)
     else if (move == MOVE_PUNCH) {
-        // a quick push in at the start, then held
-        val f = (u / .12f).coerceIn(0f, 1f)
+        // a quick push in over the first .36 s, then held
+        val f = (t / .36).toFloat().coerceIn(0f, 1f)
         (1f + .2f * f * f * (3f - 2f * f)).let { Motion(sx = it, sy = it) }
     } else if (move == MOVE_SHAKE) {
-        val s = u * 40f
+        // a few jolts a second (about 9, 7 and 5 a second on its three wobbles): slow enough to still read as a
+        // shake in a 30 fps preview
+        val s = (t * 8.0).toFloat()
         Motion(dx = sin(s * 7.1f) * w * .015f, dy = cos(s * 5.3f) * h * .015f, turn = sin(s * 3.7f) * .8f, sx = 1.08f, sy = 1.08f)
     } else still
 }

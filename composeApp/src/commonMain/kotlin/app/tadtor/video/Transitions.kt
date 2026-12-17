@@ -19,6 +19,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 
 const val TR_NONE = 0
@@ -155,7 +156,7 @@ fun DrawScope.drawMain(doc: VideoDoc, m: MainAt?, pa: ImageBitmap?, pb: ImageBit
         val bh = k.h * sc
         val (effect, p) = effectAt(c.animIn, c.animOut, c.animDur, local, c.length)
         val fx = animFx(effect, p, bw, bh)
-        val mv = moveMotion(c.move, (local / c.length).toFloat().coerceIn(0f, 1f), w, h)
+        val mv = moveMotion(c.move, local, min(c.moveDur.toDouble(), c.length), w, h)
         val pivot = Offset(k.x * sc, k.y * sc)
         val alpha = k.opacity * fx.alpha
         clipRect(0f, 0f, w, h) {

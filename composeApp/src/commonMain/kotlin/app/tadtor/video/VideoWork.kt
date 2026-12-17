@@ -331,6 +331,8 @@ private suspend fun drawFrames(
     val (mixIn, mixG) = mixGraph(sounds, parts, 0.0, doc.length, 1)
     val writer = FrameWriter(mixIn + listOf("-filter_complex", mixG, "-map", "0:v", "-map", "[mix]") + tail, w, h, fps)
     val spans = doc.frameSpans(fps)
+    // where each clip starts on the timeline: its keys, entrance, exit and camera move count from there
+    val starts = doc.starts()
     val frames = (doc.length * fps).roundToInt()
     val bmp = ImageBitmap(w, h)
     val canvas = Canvas(bmp)
@@ -355,8 +357,8 @@ private suspend fun drawFrames(
             val a = on.firstOrNull()
             val b = on.getOrNull(1)
             val m = if (a == null) null
-                else if (b == null) MainAt(doc.clips[a], 0.0)
-                else MainAt(doc.clips[a], 0.0, doc.clips[b], 0.0, (n - spans[b].first).toFloat() / (spans[a].last + 1 - spans[b].first))
+                else if (b == null) MainAt(doc.clips[a], starts[a])
+                else MainAt(doc.clips[a], starts[a], doc.clips[b], starts[b], (n - spans[b].first).toFloat() / (spans[a].last + 1 - spans[b].first))
             fun pic(i: Int?) = if (i == null) null else if (doc.clips[i].kind == CLIP_IMAGE) images[doc.clips[i].src] else shown[i]
             val t = n / fps.toDouble()
             // floating videos: one reader each while they show, one frame per output frame

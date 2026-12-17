@@ -28,6 +28,7 @@ import app.tadtor.video.MOVE_COUNT
 import app.tadtor.video.MOVE_PAN_LEFT
 import app.tadtor.video.MOVE_ZOOM_IN
 import app.tadtor.video.Overlay
+import app.tadtor.video.TR_FADE
 import app.tadtor.video.VClip
 import app.tadtor.video.VideoDoc
 import app.tadtor.video.VideoPreview
@@ -123,6 +124,39 @@ class AnimTest {
         val mid = renderStill(doc, meta.id, 1.5, 360, pics).toAwtImage()
         assertEquals(0, mid.getRGB(4, 4) and 0xFFFFFF, "corner is not background")
         assertTrue(mid.getRGB(320, 180) and 0xFFFFFF != 0, "middle is empty")
+        Store.deleteProject(meta.id)
+    }
+
+    @Test
+    fun laterClipsMoveInTheExportToo() = runBlocking {
+        Fonts.install()
+        ffmpegExe = assertNotNull(findFfmpeg(""))
+        val pa = File(out, "tr-a.png")
+        if (!pa.exists()) assertNull(runFfmpeg(listOf("-f", "lavfi", "-i", "testsrc2=size=640x360", "-frames:v", "1", pa.path)))
+        val meta = Store.createProject(TYPE_VIDEO, "คลิปที่สองขยับ")
+        val a = Store.importAsset(meta.id, pa.path)
+        val pics = mapOf(a to assertNotNull(readBytes(Store.assetPath(meta.id, a)).toImageBitmap()))
+        // the second clip fades in over the first while zooming in on itself, the camera pushes in all along, and it fades away at its end
+        val first = VClip("a", a, "a", CLIP_IMAGE, 0.0, 2.0, 3600.0)
+        val second = first.copy(id = "b", trans = TR_FADE, transDur = .5, animIn = ANIM_ZOOM_IN, animOut = ANIM_FADE, move = MOVE_ZOOM_IN)
+        val doc = VideoDoc(fps = 30, clips = listOf(first, second), background = 0xFF000000)
+        assertFalse(doc.ffmpegCanDo())
+        val s = doc.starts()[1]
+        val file = File(out, "anim-second.mp4").absolutePath
+        assertNull(exportVideo(doc, meta.id, file, 360, 30, pics) {})
+        for (t in listOf(s + .2, s + .7, s + 1.4, s + 1.8)) {
+            val got = assertNotNull(videoFrame(file, t, 640, 360)).toAwtImage()
+            val want = renderStill(doc, meta.id, t, 360, pics).toAwtImage()
+            javax.imageio.ImageIO.write(want, "png", File(out, "anim-second-$t-preview.png"))
+            javax.imageio.ImageIO.write(got, "png", File(out, "anim-second-$t-export.png"))
+            val mean = meanDiff(got, want)
+            println("second clip at $t: $mean")
+            assertTrue(mean < 6, "at $t the export differs from the preview by $mean")
+        }
+        // between its entrance and its exit the camera still moves
+        val early = renderStill(doc, meta.id, s + .7, 360, pics).toAwtImage()
+        val late = renderStill(doc, meta.id, s + 1.4, 360, pics).toAwtImage()
+        assertTrue(meanDiff(early, late) > 3, "the camera stood still")
         Store.deleteProject(meta.id)
     }
 

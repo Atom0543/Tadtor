@@ -31,7 +31,7 @@ kotlin {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
-                // 1.28.0 is the last version without telemetry: from 1.29.0 the Android library reads the device id and reports online at every start
+                // 1.28.0 is the last version without telemetry: from 1.29.0 the Android library has code that reads the device id and starts by itself with the app
                 implementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")
                 implementation("org.lwjgl:lwjgl:3.4.3")
                 implementation("org.lwjgl:lwjgl-nfd:3.4.3")

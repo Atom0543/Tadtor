@@ -5,7 +5,10 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.use
 import org.jetbrains.skia.Color
+import org.jetbrains.skia.Color4f
 import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.FilterTileMode
+import org.jetbrains.skia.Gradient
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Shader
@@ -26,7 +29,7 @@ fun renderScreen(name: String, content: @Composable () -> Unit) {
 /** A gradient picture standing in for user media. */
 fun samplePicture(w: Int, h: Int, from: Int = Color.makeRGB(40, 60, 140), to: Int = Color.makeRGB(230, 110, 150), format: EncodedImageFormat = EncodedImageFormat.JPEG): ByteArray {
     val s = Surface.makeRasterN32Premul(w, h)
-    val p = Paint().apply { shader = Shader.makeLinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(from, to)) }
+    val p = Paint().apply { shader = Shader.makeLinearGradient(0f, 0f, w.toFloat(), h.toFloat(), Gradient(Gradient.Colors(arrayOf(Color4f(from), Color4f(to)), null, FilterTileMode.CLAMP, null))) }
     s.canvas.drawRect(Rect.makeWH(w.toFloat(), h.toFloat()), p)
     return s.makeImageSnapshot().encodeToData(format, 90)!!.bytes
 }

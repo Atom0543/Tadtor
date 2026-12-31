@@ -69,7 +69,7 @@ internal object WindowMode {
     /** Once per window: taskbar clicks minimize it, and [maximized] follows it. */
     fun prepare(w: ComposeWindow) {
         val h = w.windowHandle
-        User32.SetWindowLongPtr(h, User32.GWL_STYLE, User32.GetWindowLongPtr(h, User32.GWL_STYLE) or (User32.WS_MINIMIZEBOX or User32.WS_SYSMENU).toLong())
+        User32.SetWindowLongPtr(null, h, User32.GWL_STYLE, User32.GetWindowLongPtr(h, User32.GWL_STYLE) or (User32.WS_MINIMIZEBOX or User32.WS_SYSMENU).toLong())
         w.addWindowStateListener(object : WindowAdapter() {
             override fun windowStateChanged(e: WindowEvent) { maximized = isMaximized(w) }
         })

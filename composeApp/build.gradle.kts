@@ -20,9 +20,9 @@ kotlin {
             implementation(compose.material3)
             implementation(compose.materialIconsExtended)
             implementation(compose.components.resources)
-            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
-            implementation("org.jetbrains.kotlinx:kotlinx-io-core:0.6.0")
+            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+            implementation("org.jetbrains.kotlinx:kotlinx-io-core:0.9.3")
         }
         // plain-Java code (files, network) shared by Windows and Android
         val jvmCommonMain by creating { dependsOn(commonMain.get()) }
@@ -30,12 +30,13 @@ kotlin {
             dependsOn(jvmCommonMain)
             dependencies {
                 implementation(compose.desktop.currentOs)
-                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
-                implementation("com.microsoft.onnxruntime:onnxruntime:1.20.0")
-                implementation("org.lwjgl:lwjgl:3.3.4")
-                implementation("org.lwjgl:lwjgl-nfd:3.3.4")
-                runtimeOnly("org.lwjgl:lwjgl:3.3.4:natives-windows")
-                runtimeOnly("org.lwjgl:lwjgl-nfd:3.3.4:natives-windows")
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
+                // 1.28.0 is the last version without telemetry: from 1.29.0 the Android library reads the device id and reports online at every start
+                implementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")
+                implementation("org.lwjgl:lwjgl:3.4.3")
+                implementation("org.lwjgl:lwjgl-nfd:3.4.3")
+                runtimeOnly("org.lwjgl:lwjgl:3.4.3:natives-windows")
+                runtimeOnly("org.lwjgl:lwjgl-nfd:3.4.3:natives-windows")
             }
         }
         val desktopTest by getting {
@@ -43,25 +44,25 @@ kotlin {
         }
         androidMain.get().dependsOn(jvmCommonMain)
         androidMain.dependencies {
-            implementation("androidx.activity:activity-compose:1.9.3")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+            implementation("androidx.activity:activity-compose:1.13.1")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
             // background removal on the phone, the same model as on Windows
-            implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+            implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
         }
     }
 }
 
 android {
     namespace = "app.tadtor"
-    compileSdk = 35
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "app.tadtor"
         minSdk = 26
         targetSdk = 35
         // the bundled ffmpeg is built for 64-bit ARM only, so the AI runtime ships just that too
         ndk { abiFilters += "arm64-v8a" }
-        versionCode = 233
-        versionName = "0.2.33"
+        versionCode = 234
+        versionName = "0.2.34"
     }
     // ffmpeg is run as a program from the native library folder, so the libraries must be unpacked there on install
     packaging { jniLibs { useLegacyPackaging = true } }
@@ -93,7 +94,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Tadtor"
-            packageVersion = "0.2.33"
+            packageVersion = "0.2.34"
             modules("java.instrument", "jdk.unsupported", "jdk.httpserver")
             // ffmpeg rides along in the app folder, so nothing else needs installing (see bundleFfmpeg)
             appResourcesRootDir.set(ffmpegBundle)

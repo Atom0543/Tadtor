@@ -1,5 +1,6 @@
 package app.tadtor
 
+import kotlin.test.BeforeTest
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
@@ -57,6 +58,10 @@ import kotlin.test.assertTrue
 
 /** Animation: effects end where the item rests, main clips move, and an export looks like the preview. */
 class AnimTest {
+    /** Compose sets up its drawing when the first window or scene opens; the app always has one, a test may not yet. */
+    @BeforeTest
+    fun openScene() = ImageComposeScene(1, 1).close()
+
     private val out = File("build/screens").apply { mkdirs() }
 
     @Test
